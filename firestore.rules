@@ -1,0 +1,637 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function validOptString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidDegree(val) {
+      return val in ['LICENSE', 'MASTER', 'DOCTORATE', 'INDEPENDENT'];
+    }
+
+    function isValidDiscipline(val) {
+      return val in ['LAW', 'ISLAMIC_STUDIES', 'COMPARATIVE'];
+    }
+
+    function isValidLanguage(val) {
+      return val in ['ARABIC', 'ARABIC_FRENCH', 'ARABIC_ENGLISH', 'MULTILINGUAL'];
+    }
+
+    // Validation Helpers
+    function isValidResearcherProfile(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             validOptString(data, 'university', 120) &&
+             validOptString(data, 'college', 120) &&
+             validOptString(data, 'department', 120) &&
+             (!('degreeLevel' in data) || (data.degreeLevel is string && isValidDegree(data.degreeLevel))) &&
+             (!('discipline' in data) || (data.discipline is string && isValidDiscipline(data.discipline))) &&
+             validOptString(data, 'fineSpecialty', 120) &&
+             (!('researchLanguage' in data) || (data.researchLanguage is string && isValidLanguage(data.researchLanguage))) &&
+             validOptString(data, 'approvedGuideName', 160) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidMethodListItem(list, idx) {
+      return list.size() <= idx ||
+             (list[idx] is string && list[idx].size() >= 1 && list[idx].size() <= 120);
+    }
+
+    function isValidSecondaryMethodologies(list) {
+      return list is list &&
+             list.size() <= 6 &&
+             isValidMethodListItem(list, 0) &&
+             isValidMethodListItem(list, 1) &&
+             isValidMethodListItem(list, 2) &&
+             isValidMethodListItem(list, 3) &&
+             isValidMethodListItem(list, 4) &&
+             isValidMethodListItem(list, 5);
+    }
+
+    function isValidResearchProject(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.title is string && data.title.size() >= 2 && data.title.size() <= 240 &&
+             data.titleStatus is string && data.titleStatus in ['TEMPORARY', 'FINAL'] &&
+             data.degreeLevel is string && isValidDegree(data.degreeLevel) &&
+             data.discipline is string && isValidDiscipline(data.discipline) &&
+             data.researchTopic is string && data.researchTopic.size() <= 2000 &&
+             data.initialProblematic is string && data.initialProblematic.size() <= 4000 &&
+             data.primaryMethodology is string && data.primaryMethodology.size() >= 1 && data.primaryMethodology.size() <= 120 &&
+             data.language is string && isValidLanguage(data.language) &&
+             data.status is string && data.status in ['PLANNING', 'WRITING', 'REVIEWING', 'COMPLETED'] &&
+             validOptString(data, 'subDiscipline', 160) &&
+             validOptString(data, 'legalSystemOrMadhhab', 160) &&
+             validOptString(data, 'university', 160) &&
+             validOptString(data, 'college', 160) &&
+             validOptString(data, 'department', 160) &&
+             validOptString(data, 'temporalScope', 240) &&
+             validOptString(data, 'spatialScope', 240) &&
+             (!('secondaryMethodologies' in data) || isValidSecondaryMethodologies(data.secondaryMethodologies)) &&
+             validOptString(data, 'methodologyNotes', 3000) &&
+             validOptString(data, 'initialPrimarySources', 3000) &&
+             validOptString(data, 'lastOpenedSectionTitle', 240) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidOutlineNode(data, userId, projectId) {
+      return data.userId is string && data.userId == userId &&
+             data.projectId is string && data.projectId == projectId &&
+             data.level is string && data.level in ['PART', 'CHAPTER', 'SECTION', 'SUBSECTION', 'BRANCH'] &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 240 &&
+             data.orderIndex is int && data.orderIndex >= 0 && data.orderIndex <= 10000 &&
+             data.status is string && data.status in ['PLANNED', 'IN_PROGRESS', 'DRAFTED', 'REVIEWED'] &&
+             validOptString(data, 'parentId', 128) &&
+             validOptString(data, 'notes', 2000) &&
+             validOptString(data, 'linkedSectionId', 128) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidDocumentSection(data, userId, projectId) {
+      return data.userId is string && data.userId == userId &&
+             data.projectId is string && data.projectId == projectId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 240 &&
+             data.content is string && data.content.size() <= 200000 &&
+             data.wordCount is int && data.wordCount >= 0 && data.wordCount <= 500000 &&
+             validOptString(data, 'outlineNodeId', 128) &&
+             validOptString(data, 'lastChangeReason', 400) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidRevisionEntry(data, userId, projectId) {
+      return data.userId is string && data.userId == userId &&
+             data.projectId is string && data.projectId == projectId &&
+             data.sectionId is string && data.sectionId.size() >= 1 && data.sectionId.size() <= 128 &&
+             data.sectionTitle is string && data.sectionTitle.size() >= 1 && data.sectionTitle.size() <= 240 &&
+             data.previousContent is string && data.previousContent.size() <= 200000 &&
+             data.newContent is string && data.newContent.size() <= 200000 &&
+             data.actionType is string && data.actionType in ['MANUAL', 'AI_ACCEPTED', 'AI_MODIFIED', 'RESTORE'] &&
+             data.changeReason is string && data.changeReason.size() <= 400 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidResearchSource(data, userId, projectId) {
+      return data.userId is string && data.userId == userId &&
+             data.projectId is string && data.projectId == projectId &&
+             data.sourceType is string && data.sourceType in ['BOOK', 'ARTICLE', 'THESIS', 'LEGISLATION', 'COURT_RULING', 'HERITAGE_BOOK', 'WEB_SOURCE', 'OTHER'] &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 300 &&
+             data.author is string && data.author.size() <= 200 &&
+             data.verifiedByResearcher is bool &&
+             validOptString(data, 'publisher', 200) &&
+             validOptString(data, 'edition', 80) &&
+             validOptString(data, 'year', 40) &&
+             validOptString(data, 'volumeOrPart', 80) &&
+             validOptString(data, 'pageRange', 80) &&
+             validOptString(data, 'legalStatus', 80) &&
+             validOptString(data, 'madhhabOrJurisdiction', 120) &&
+             validOptString(data, 'readingSummary', 4000) &&
+             validOptString(data, 'literalQuote', 4000) &&
+             validOptString(data, 'researcherComment', 2000) &&
+             validOptString(data, 'urlOrIdentifier', 500) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSupervisorNote(data, userId, projectId) {
+      return data.userId is string && data.userId == userId &&
+             data.projectId is string && data.projectId == projectId &&
+             data.targetSectionTitle is string && data.targetSectionTitle.size() <= 240 &&
+             data.noteText is string && data.noteText.size() >= 1 && data.noteText.size() <= 4000 &&
+             data.noteType is string && data.noteType in ['DELETE', 'ADD', 'REPHRASE', 'EXPAND', 'CONDENSE', 'ADD_SOURCE', 'OUTLINE_EDIT', 'METHODOLOGY_FIX', 'RESULT_REVIEW'] &&
+             data.status is string && data.status in ['NEW', 'IN_PROGRESS', 'IMPLEMENTED', 'PARTIAL', 'NOT_IMPLEMENTED', 'NEEDS_CLARIFICATION'] &&
+             validOptString(data, 'resolutionReason', 1000) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidUniversityGuideRule(data, userId, projectId) {
+      return data.userId is string && data.userId == userId &&
+             data.projectId is string && data.projectId == projectId &&
+             data.guideName is string && data.guideName.size() >= 1 && data.guideName.size() <= 200 &&
+             data.issuingBody is string && data.issuingBody.size() <= 200 &&
+             data.pageNumber is string && data.pageNumber.size() <= 40 &&
+             data.ruleCategory is string && data.ruleCategory in ['STRUCTURE', 'FORMATTING', 'CITATIONS', 'BIBLIOGRAPHY', 'PAGES', 'OTHER'] &&
+             data.ruleText is string && data.ruleText.size() >= 1 && data.ruleText.size() <= 2000 &&
+             data.clarityLevel is string && data.clarityLevel in ['CLEAR', 'AMBIGUOUS', 'CONFLICTING'] &&
+             data.confirmedByResearcher is bool &&
+             validOptString(data, 'sourceExcerpt', 2000) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidUniversityGuideDocument(data, userId, projectId, guideId) {
+      return data.userId is string && data.userId == userId &&
+             data.projectId is string && data.projectId == projectId &&
+             data.guideId is string && data.guideId == guideId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 240 &&
+             data.issuingInstitution is string && data.issuingInstitution.size() <= 200 &&
+             data.guideScope is string && data.guideScope in ['UNIVERSITY', 'FACULTY', 'DEPARTMENT', 'PROGRAM'] &&
+             validOptString(data, 'versionOrDate', 100) &&
+             data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 150 &&
+             data.originalFileName is string && data.originalFileName.size() >= 1 && data.originalFileName.size() <= 260 &&
+             data.pageCount is int && data.pageCount >= 0 && data.pageCount <= 5000 &&
+             data.localFilePath is string && data.localFilePath.size() >= 1 && data.localFilePath.size() <= 500 &&
+             data.extractionStatus is string && data.extractionStatus in ['QUEUED', 'EXTRACTING', 'EXTRACTED', 'REVIEWING', 'COMPLETED', 'FAILED', 'PARTIAL'] &&
+             validOptString(data, 'statusMessage', 1000) &&
+             validOptString(data, 'extractedText', 250000) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidGuideRuleItem(data, userId, projectId, guideId) {
+      return data.userId is string && data.userId == userId &&
+             data.projectId is string && data.projectId == projectId &&
+             data.guideId is string && data.guideId == guideId &&
+             data.guideTitle is string && data.guideTitle.size() >= 1 && data.guideTitle.size() <= 240 &&
+             data.issuingInstitution is string && data.issuingInstitution.size() <= 200 &&
+             validOptString(data, 'versionOrDate', 100) &&
+             data.ruleText is string && data.ruleText.size() >= 1 && data.ruleText.size() <= 2000 &&
+             data.category is string && data.category in [
+               'STRUCTURE', 'PAGE_LIMIT', 'FONTS', 'MARGINS', 'HEADINGS',
+               'FOOTNOTES', 'CITATIONS', 'BIBLIOGRAPHY', 'TABLES',
+               'APPENDICES', 'INDEXES', 'SUBMISSION', 'DEFENSE', 'OTHER'
+             ] &&
+             data.sourcePage is int && data.sourcePage >= 0 && data.sourcePage <= 5000 &&
+             data.sourceExcerpt is string && data.sourceExcerpt.size() <= 4000 &&
+             data.confidence is string && data.confidence in ['LOW', 'MEDIUM', 'HIGH'] &&
+             data.researcherApproval is string && data.researcherApproval in ['PENDING', 'APPROVED', 'REJECTED'] &&
+             data.manualEntry is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAiInterventionLog(data, userId, projectId) {
+      return data.userId is string && data.userId == userId &&
+             data.projectId is string && data.projectId == projectId &&
+             data.assistanceMode is string && data.assistanceMode in ['RESEARCHER_ASSIST', 'EDITORIAL_ASSIST', 'ANALYTICAL_ASSIST'] &&
+             data.taskLabel is string && data.taskLabel.size() >= 1 && data.taskLabel.size() <= 200 &&
+             data.originalText is string && data.originalText.size() <= 50000 &&
+             data.suggestedText is string && data.suggestedText.size() <= 50000 &&
+             data.decision is string && data.decision in ['PENDING', 'ACCEPTED', 'MODIFIED', 'REJECTED'] &&
+             validOptString(data, 'sectionId', 128) &&
+             validOptString(data, 'rationale', 4000) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function projectExists(userId, projectId) {
+      return exists(/databases/$(database)/documents/users/$(userId)/projects/$(projectId));
+    }
+
+    function guideExists(userId, projectId, guideId) {
+      return exists(/databases/$(database)/documents/users/$(userId)/projects/$(projectId)/university_guides/$(guideId));
+    }
+
+    // 1. Researcher Profile (Private single-researcher scope)
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'university', 'college', 'department',
+                         'degreeLevel', 'discipline', 'fineSpecialty', 'researchLanguage',
+                         'approvedGuideName', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidResearcherProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidResearcherProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'university', 'college', 'department',
+                         'degreeLevel', 'discipline', 'fineSpecialty', 'researchLanguage',
+                         'approvedGuideName', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // 2. Research Projects
+      match /projects/{projectId} {
+        allow get: if isOwner(userId) && isValidId(projectId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(projectId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'title', 'titleStatus', 'degreeLevel', 'discipline',
+                           'researchTopic', 'initialProblematic', 'primaryMethodology',
+                           'language', 'status', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'title', 'titleStatus', 'degreeLevel', 'discipline',
+                           'subDiscipline', 'legalSystemOrMadhhab', 'university', 'college',
+                           'department', 'researchTopic', 'initialProblematic', 'temporalScope',
+                           'spatialScope', 'primaryMethodology', 'secondaryMethodologies',
+                           'methodologyNotes', 'language', 'initialPrimarySources', 'status',
+                           'lastOpenedSectionTitle', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidResearchProject(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(projectId) &&
+                         isValidResearchProject(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'title', 'titleStatus', 'degreeLevel', 'discipline',
+                           'subDiscipline', 'legalSystemOrMadhhab', 'university', 'college',
+                           'department', 'researchTopic', 'initialProblematic', 'temporalScope',
+                           'spatialScope', 'primaryMethodology', 'secondaryMethodologies',
+                           'methodologyNotes', 'language', 'initialPrimarySources', 'status',
+                           'lastOpenedSectionTitle', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(projectId);
+
+        // 3. Outline Nodes
+        match /outline_nodes/{nodeId} {
+          allow get: if isOwner(userId) && isValidId(nodeId);
+          allow list: if isOwner(userId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(nodeId) &&
+                           isValidOutlineNode(incoming(), userId, projectId) &&
+                           incoming().keys().hasAll([
+                             'userId', 'projectId', 'level', 'title', 'orderIndex',
+                             'status', 'createdAt', 'updatedAt'
+                           ]) &&
+                           incoming().keys().hasOnly([
+                             'userId', 'projectId', 'parentId', 'level', 'title',
+                             'orderIndex', 'notes', 'status', 'linkedSectionId',
+                             'createdAt', 'updatedAt'
+                           ]) &&
+                           projectExists(userId, projectId);
+
+          allow update: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(nodeId) &&
+                           isValidOutlineNode(incoming(), userId, projectId) &&
+                           incoming().userId == existing().userId &&
+                           incoming().projectId == existing().projectId &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'parentId', 'level', 'title', 'orderIndex', 'notes',
+                             'status', 'linkedSectionId', 'updatedAt'
+                           ]);
+
+          allow delete: if isOwner(userId) && isValidId(nodeId);
+        }
+
+        // 4. Document Sections
+        match /sections/{sectionId} {
+          allow get: if isOwner(userId) && isValidId(sectionId);
+          allow list: if isOwner(userId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(sectionId) &&
+                           isValidDocumentSection(incoming(), userId, projectId) &&
+                           incoming().keys().hasAll([
+                             'userId', 'projectId', 'title', 'content', 'wordCount',
+                             'createdAt', 'updatedAt'
+                           ]) &&
+                           incoming().keys().hasOnly([
+                             'userId', 'projectId', 'outlineNodeId', 'title', 'content',
+                             'wordCount', 'lastChangeReason', 'createdAt', 'updatedAt'
+                           ]) &&
+                           projectExists(userId, projectId);
+
+          allow update: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(sectionId) &&
+                           isValidDocumentSection(incoming(), userId, projectId) &&
+                           incoming().userId == existing().userId &&
+                           incoming().projectId == existing().projectId &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'outlineNodeId', 'title', 'content', 'wordCount',
+                             'lastChangeReason', 'updatedAt'
+                           ]);
+
+          allow delete: if isOwner(userId) && isValidId(sectionId);
+        }
+
+        // 5. Immutable Revision Entries
+        match /revisions/{revisionId} {
+          allow get: if isOwner(userId) && isValidId(revisionId);
+          allow list: if isOwner(userId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(revisionId) &&
+                           isValidRevisionEntry(incoming(), userId, projectId) &&
+                           incoming().keys().hasAll([
+                             'userId', 'projectId', 'sectionId', 'sectionTitle',
+                             'previousContent', 'newContent', 'actionType',
+                             'changeReason', 'createdAt'
+                           ]) &&
+                           incoming().keys().hasOnly([
+                             'userId', 'projectId', 'sectionId', 'sectionTitle',
+                             'previousContent', 'newContent', 'actionType',
+                             'changeReason', 'createdAt'
+                           ]) &&
+                           projectExists(userId, projectId);
+
+          allow update: if false;
+          allow delete: if isOwner(userId) && isValidId(revisionId);
+        }
+
+        // 6. Research Sources
+        match /sources/{sourceId} {
+          allow get: if isOwner(userId) && isValidId(sourceId);
+          allow list: if isOwner(userId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(sourceId) &&
+                           isValidResearchSource(incoming(), userId, projectId) &&
+                           incoming().keys().hasAll([
+                             'userId', 'projectId', 'sourceType', 'title', 'author',
+                             'verifiedByResearcher', 'createdAt', 'updatedAt'
+                           ]) &&
+                           incoming().keys().hasOnly([
+                             'userId', 'projectId', 'sourceType', 'title', 'author',
+                             'publisher', 'edition', 'year', 'volumeOrPart', 'pageRange',
+                             'legalStatus', 'madhhabOrJurisdiction', 'readingSummary',
+                             'literalQuote', 'researcherComment', 'urlOrIdentifier',
+                             'verifiedByResearcher', 'createdAt', 'updatedAt'
+                           ]) &&
+                           projectExists(userId, projectId);
+
+          allow update: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(sourceId) &&
+                           isValidResearchSource(incoming(), userId, projectId) &&
+                           incoming().userId == existing().userId &&
+                           incoming().projectId == existing().projectId &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'sourceType', 'title', 'author', 'publisher', 'edition',
+                             'year', 'volumeOrPart', 'pageRange', 'legalStatus',
+                             'madhhabOrJurisdiction', 'readingSummary', 'literalQuote',
+                             'researcherComment', 'urlOrIdentifier', 'verifiedByResearcher',
+                             'updatedAt'
+                           ]);
+
+          allow delete: if isOwner(userId) && isValidId(sourceId);
+        }
+
+        // 7. Supervisor Notes (Researcher-entered only)
+        match /supervisor_notes/{noteId} {
+          allow get: if isOwner(userId) && isValidId(noteId);
+          allow list: if isOwner(userId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(noteId) &&
+                           isValidSupervisorNote(incoming(), userId, projectId) &&
+                           incoming().keys().hasAll([
+                             'userId', 'projectId', 'targetSectionTitle', 'noteText',
+                             'noteType', 'status', 'createdAt', 'updatedAt'
+                           ]) &&
+                           incoming().keys().hasOnly([
+                             'userId', 'projectId', 'targetSectionTitle', 'noteText',
+                             'noteType', 'status', 'resolutionReason', 'createdAt', 'updatedAt'
+                           ]) &&
+                           projectExists(userId, projectId);
+
+          allow update: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(noteId) &&
+                           isValidSupervisorNote(incoming(), userId, projectId) &&
+                           incoming().userId == existing().userId &&
+                           incoming().projectId == existing().projectId &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'targetSectionTitle', 'noteText', 'noteType', 'status',
+                             'resolutionReason', 'updatedAt'
+                           ]);
+
+          allow delete: if isOwner(userId) && isValidId(noteId);
+        }
+
+        // 8. University Guides & Nested Extracted Rules
+        match /university_guides/{guideId} {
+          allow get: if isOwner(userId) && isValidId(guideId);
+          allow list: if isOwner(userId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(guideId) &&
+                           projectExists(userId, projectId) &&
+                           (
+                             (
+                               isValidUniversityGuideDocument(incoming(), userId, projectId, guideId) &&
+                               incoming().keys().hasAll([
+                                 'userId', 'projectId', 'guideId', 'title', 'issuingInstitution',
+                                 'guideScope', 'mimeType', 'originalFileName', 'pageCount',
+                                 'localFilePath', 'extractionStatus', 'createdAt', 'updatedAt'
+                               ]) &&
+                               incoming().keys().hasOnly([
+                                 'userId', 'projectId', 'guideId', 'title', 'issuingInstitution',
+                                 'guideScope', 'versionOrDate', 'mimeType', 'originalFileName',
+                                 'pageCount', 'localFilePath', 'extractionStatus', 'statusMessage',
+                                 'extractedText', 'createdAt', 'updatedAt'
+                               ])
+                             ) ||
+                             (
+                               isValidUniversityGuideRule(incoming(), userId, projectId) &&
+                               incoming().keys().hasAll([
+                                 'userId', 'projectId', 'guideName', 'issuingBody',
+                                 'pageNumber', 'ruleCategory', 'ruleText', 'clarityLevel',
+                                 'confirmedByResearcher', 'createdAt', 'updatedAt'
+                               ]) &&
+                               incoming().keys().hasOnly([
+                                 'userId', 'projectId', 'guideName', 'issuingBody',
+                                 'pageNumber', 'ruleCategory', 'ruleText', 'sourceExcerpt',
+                                 'clarityLevel', 'confirmedByResearcher', 'createdAt', 'updatedAt'
+                               ])
+                             )
+                           );
+
+          allow update: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(guideId) &&
+                           incoming().userId == existing().userId &&
+                           incoming().projectId == existing().projectId &&
+                           incoming().createdAt == existing().createdAt &&
+                           (
+                             (
+                               ('guideId' in existing()) &&
+                               isValidUniversityGuideDocument(incoming(), userId, projectId, guideId) &&
+                               incoming().guideId == existing().guideId &&
+                               incoming().diff(existing()).affectedKeys().hasOnly([
+                                 'title', 'issuingInstitution', 'guideScope', 'versionOrDate',
+                                 'pageCount', 'localFilePath', 'extractionStatus',
+                                 'statusMessage', 'extractedText', 'updatedAt'
+                               ])
+                             ) ||
+                             (
+                               !('guideId' in existing()) &&
+                               isValidUniversityGuideRule(incoming(), userId, projectId) &&
+                               incoming().diff(existing()).affectedKeys().hasOnly([
+                                 'guideName', 'issuingBody', 'pageNumber', 'ruleCategory',
+                                 'ruleText', 'sourceExcerpt', 'clarityLevel',
+                                 'confirmedByResearcher', 'updatedAt'
+                               ])
+                             )
+                           );
+
+          allow delete: if isOwner(userId) && isValidId(guideId);
+
+          match /rules/{ruleId} {
+            allow get: if isOwner(userId) && isValidId(ruleId);
+            allow list: if isOwner(userId);
+
+            allow create: if isOwner(userId) &&
+                             isValidId(projectId) &&
+                             isValidId(guideId) &&
+                             isValidId(ruleId) &&
+                             guideExists(userId, projectId, guideId) &&
+                             isValidGuideRuleItem(incoming(), userId, projectId, guideId) &&
+                             incoming().keys().hasAll([
+                               'userId', 'projectId', 'guideId', 'guideTitle',
+                               'issuingInstitution', 'ruleText', 'category',
+                               'sourcePage', 'sourceExcerpt', 'confidence',
+                               'researcherApproval', 'manualEntry', 'createdAt', 'updatedAt'
+                             ]) &&
+                             incoming().keys().hasOnly([
+                               'userId', 'projectId', 'guideId', 'guideTitle',
+                               'issuingInstitution', 'versionOrDate', 'ruleText', 'category',
+                               'sourcePage', 'sourceExcerpt', 'confidence',
+                               'researcherApproval', 'manualEntry', 'createdAt', 'updatedAt'
+                             ]);
+
+            allow update: if isOwner(userId) &&
+                             isValidId(projectId) &&
+                             isValidId(guideId) &&
+                             isValidId(ruleId) &&
+                             isValidGuideRuleItem(incoming(), userId, projectId, guideId) &&
+                             incoming().userId == existing().userId &&
+                             incoming().projectId == existing().projectId &&
+                             incoming().guideId == existing().guideId &&
+                             incoming().createdAt == existing().createdAt &&
+                             incoming().diff(existing()).affectedKeys().hasOnly([
+                               'guideTitle', 'issuingInstitution', 'versionOrDate',
+                               'ruleText', 'category', 'sourcePage', 'sourceExcerpt',
+                               'confidence', 'researcherApproval', 'updatedAt'
+                             ]);
+
+            allow delete: if isOwner(userId) && isValidId(ruleId);
+          }
+        }
+
+        // 9. AI Intervention Logs
+        match /ai_logs/{logId} {
+          allow get: if isOwner(userId) && isValidId(logId);
+          allow list: if isOwner(userId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(logId) &&
+                           isValidAiInterventionLog(incoming(), userId, projectId) &&
+                           incoming().keys().hasAll([
+                             'userId', 'projectId', 'assistanceMode', 'taskLabel',
+                             'originalText', 'suggestedText', 'decision',
+                             'createdAt', 'updatedAt'
+                           ]) &&
+                           incoming().keys().hasOnly([
+                             'userId', 'projectId', 'sectionId', 'assistanceMode',
+                             'taskLabel', 'originalText', 'suggestedText', 'rationale',
+                             'decision', 'createdAt', 'updatedAt'
+                           ]) &&
+                           projectExists(userId, projectId);
+
+          allow update: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(logId) &&
+                           isValidAiInterventionLog(incoming(), userId, projectId) &&
+                           incoming().userId == existing().userId &&
+                           incoming().projectId == existing().projectId &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'decision', 'updatedAt'
+                           ]);
+
+          allow delete: if isOwner(userId) && isValidId(logId);
+        }
+      }
+    }
+  }
+}

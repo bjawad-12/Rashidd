@@ -1,0 +1,485 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ListAlt
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.AccountTree
+import androidx.compose.material.icons.filled.Badge
+import androidx.compose.material.icons.filled.Book
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.FormatQuote
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Output
+import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ui.state.UiState
+import com.example.ui.state.WorkspaceViewModel
+import kotlinx.coroutines.launch
+
+enum class WorkspaceModule(val labelAr: String, val icon: ImageVector) {
+    OVERVIEW("نظرة عامة", Icons.Default.Dashboard),
+    UNIVERSITY_GUIDE("دليل الباحث", Icons.Default.School),
+    METHODOLOGY("الهوية المنهجية", Icons.Default.Badge),
+    OUTLINE("الخطة العلمية", Icons.Default.AccountTree),
+    EDITOR("محرر المتن", Icons.Default.Description),
+    FOOTNOTES("الهوامش والمراجع", Icons.Default.FormatQuote),
+    SOURCES("المصادر", Icons.Default.Book),
+    PRIOR_STUDIES("الدراسات السابقة", Icons.AutoMirrored.Filled.ListAlt),
+    SUPERVISOR_NOTES("ملاحظات المشرف", Icons.Default.EditNote),
+    INTEGRITY_REVIEW("النزاهة والمراجعة", Icons.Default.VerifiedUser),
+    EXPORT("الإخراج النهائي", Icons.Default.Output)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun WorkspaceShell(
+    viewModel: WorkspaceViewModel,
+    initialModule: WorkspaceModule,
+    onExitWorkspace: () -> Unit
+) {
+    var currentModule by remember(initialModule) { mutableStateOf(initialModule) }
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val projectState by viewModel.projectState.collectAsStateWithLifecycle()
+    val outlineState by viewModel.outlineState.collectAsStateWithLifecycle()
+    val sectionsState by viewModel.sectionsState.collectAsStateWithLifecycle()
+    val revisionsState by viewModel.revisionsState.collectAsStateWithLifecycle()
+    val sourcesState by viewModel.sourcesState.collectAsStateWithLifecycle()
+    val notesState by viewModel.supervisorNotesState.collectAsStateWithLifecycle()
+    val guideRulesState by viewModel.guideRulesState.collectAsStateWithLifecycle()
+    val universityGuidesState by viewModel.universityGuidesState.collectAsStateWithLifecycle()
+    val extractedRulesState by viewModel.extractedRulesState.collectAsStateWithLifecycle()
+    val detectedConflicts by viewModel.detectedConflicts.collectAsStateWithLifecycle()
+    val isProcessingGuide by viewModel.isProcessingGuide.collectAsStateWithLifecycle()
+    val aiLogsState by viewModel.aiLogsState.collectAsStateWithLifecycle()
+    val selectedSectionId by viewModel.selectedSectionId.collectAsStateWithLifecycle()
+    val unsavedSectionDrafts by viewModel.unsavedSectionDrafts.collectAsStateWithLifecycle()
+    val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+    val message by viewModel.message.collectAsStateWithLifecycle()
+    val error by viewModel.error.collectAsStateWithLifecycle()
+    val problematicReviewState by viewModel.problematicReviewState.collectAsStateWithLifecycle()
+    val paragraphReviewState by viewModel.paragraphReviewState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(message, error) {
+        val text = error ?: message
+        if (text != null) {
+            snackbarHostState.showSnackbar(text)
+            viewModel.clearFeedback()
+        }
+    }
+
+    BackHandler {
+        if (drawerState.isOpen) {
+            scope.launch { drawerState.close() }
+        } else if (currentModule != WorkspaceModule.OVERVIEW) {
+            currentModule = WorkspaceModule.OVERVIEW
+        } else {
+            onExitWorkspace()
+        }
+    }
+
+    val project = (projectState as? UiState.Success)?.data
+    val primaryCompactModules = listOf(
+        WorkspaceModule.OVERVIEW,
+        WorkspaceModule.OUTLINE,
+        WorkspaceModule.EDITOR,
+        WorkspaceModule.SOURCES,
+        WorkspaceModule.SUPERVISOR_NOTES
+    )
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            ModalDrawerSheet(modifier = Modifier.width(290.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState())
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Column {
+                            Text(
+                                text = "وحدات المشروع",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = project?.title ?: "جاري التحميل...",
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    WorkspaceModule.entries.forEach { module ->
+                        NavigationDrawerItem(
+                            selected = currentModule == module,
+                            onClick = {
+                                currentModule = module
+                                scope.launch { drawerState.close() }
+                            },
+                            icon = { Icon(module.icon, contentDescription = null) },
+                            label = { Text(module.labelAr) },
+                            modifier = Modifier.testTag("drawer_module_${module.name.lowercase()}")
+                        )
+                    }
+                }
+            }
+        }
+    ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val isWide = maxWidth >= 780.dp
+
+            Scaffold(
+                contentWindowInsets = WindowInsets.safeDrawing,
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                topBar = {
+                    TopAppBar(
+                        title = {
+                            Column {
+                                Text(
+                                    text = currentModule.labelAr,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (project != null) {
+                                    Text(
+                                        text = project.title,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        },
+                        navigationIcon = {
+                            Row {
+                                IconButton(
+                                    onClick = onExitWorkspace,
+                                    modifier = Modifier.testTag("workspace_back_dashboard")
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = "العودة إلى لوحة المشاريع"
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { scope.launch { drawerState.open() } },
+                                    modifier = Modifier.testTag("workspace_open_drawer")
+                                ) {
+                                    Icon(
+                                        Icons.Default.Menu,
+                                        contentDescription = "قائمة وحدات المشروع"
+                                    )
+                                }
+                            }
+                        }
+                    )
+                },
+                bottomBar = {
+                    if (!isWide) {
+                        NavigationBar {
+                            primaryCompactModules.forEach { module ->
+                                NavigationBarItem(
+                                    selected = currentModule == module,
+                                    onClick = { currentModule = module },
+                                    icon = { Icon(module.icon, contentDescription = module.labelAr) },
+                                    label = {
+                                        Text(
+                                            text = module.labelAr,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("bottom_nav_${module.name.lowercase()}")
+                                )
+                            }
+                        }
+                    }
+                }
+            ) { innerPadding ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    if (isWide) {
+                        NavigationRail(
+                            modifier = Modifier.verticalScroll(rememberScrollState())
+                        ) {
+                            WorkspaceModule.entries.forEach { module ->
+                                NavigationRailItem(
+                                    selected = currentModule == module,
+                                    onClick = { currentModule = module },
+                                    icon = { Icon(module.icon, contentDescription = module.labelAr) },
+                                    label = {
+                                        Text(
+                                            text = module.labelAr,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    ) {
+                        when (val pState = projectState) {
+                            is UiState.Loading -> {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator()
+                                }
+                            }
+
+                            is UiState.Error -> {
+                                Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.errorContainer,
+                                        shape = MaterialTheme.shapes.medium
+                                    ) {
+                                        Text(
+                                            text = pState.message,
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                            modifier = Modifier.padding(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            is UiState.Success -> {
+                                val loadedProject = pState.data
+                                if (loadedProject == null) {
+                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        Text("المشروع غير موجود أو تم حذفه.")
+                                    }
+                                } else {
+                                    val outlineNodes = (outlineState as? UiState.Success)?.data.orEmpty()
+                                    val sections = (sectionsState as? UiState.Success)?.data.orEmpty()
+                                    val revisions = (revisionsState as? UiState.Success)?.data.orEmpty()
+                                    val sources = (sourcesState as? UiState.Success)?.data.orEmpty()
+                                    val notes = (notesState as? UiState.Success)?.data.orEmpty()
+                                    val guideRules = (guideRulesState as? UiState.Success)?.data.orEmpty()
+                                    val guideDocuments = (universityGuidesState as? UiState.Success)?.data.orEmpty()
+                                    val extractedGuideRules = (extractedRulesState as? UiState.Success)?.data.orEmpty()
+                                    val aiLogs = (aiLogsState as? UiState.Success)?.data.orEmpty()
+
+                                    when (currentModule) {
+                                        WorkspaceModule.OVERVIEW -> WorkspaceOverviewModule(
+                                            project = loadedProject,
+                                            outlineCount = outlineNodes.size,
+                                            sectionsCount = sections.size,
+                                            sourcesCount = sources.size,
+                                            pendingNotesCount = notes.count {
+                                                it.statusEnum().name in listOf("NEW", "IN_PROGRESS", "NEEDS_CLARIFICATION")
+                                            },
+                                            confirmedGuideRulesCount = guideRules.count { it.confirmedByResearcher },
+                                            problematicReviewState = problematicReviewState,
+                                            onUpdateStatus = viewModel::updateProjectStatus,
+                                            onRequestProblematicReview = { viewModel.requestProblematicReview(loadedProject) },
+                                            onNavigateModule = { currentModule = it }
+                                        )
+
+                                        WorkspaceModule.UNIVERSITY_GUIDE -> {
+                                            val contentResolver = androidx.compose.ui.platform.LocalContext.current.contentResolver
+                                            UniversityGuideModule(
+                                                project = loadedProject,
+                                                guides = guideDocuments,
+                                                rules = extractedGuideRules,
+                                                conflicts = detectedConflicts,
+                                                isBusy = isBusy,
+                                                isProcessingGuide = isProcessingGuide,
+                                                onUploadGuide = { uri, title, inst, scope, ver ->
+                                                    viewModel.uploadAndProcessGuide(
+                                                        project = loadedProject,
+                                                        contentResolver = contentResolver,
+                                                        uri = uri,
+                                                        title = title,
+                                                        issuingInstitution = inst,
+                                                        guideScope = scope,
+                                                        versionOrDate = ver
+                                                    )
+                                                },
+                                                onRetryExtraction = { guide ->
+                                                    viewModel.retryRuleExtractionForGuide(loadedProject, guide)
+                                                },
+                                                onDeleteGuide = viewModel::deleteGuide,
+                                                onApproveRule = viewModel::approveGuideRule,
+                                                onRejectRule = viewModel::rejectGuideRule,
+                                                onEditRule = { rule, text, cat, page, excerpt ->
+                                                    viewModel.editGuideRule(rule, text, cat, page, excerpt)
+                                                },
+                                                onAddManualRule = viewModel::addManualGuideRule
+                                            )
+                                        }
+
+                                        WorkspaceModule.METHODOLOGY -> MethodologyModule(
+                                            project = loadedProject,
+                                            isBusy = isBusy,
+                                            onSaveMethodology = viewModel::updateMethodology
+                                        )
+
+                                        WorkspaceModule.OUTLINE -> OutlineBuilderModule(
+                                            nodes = outlineNodes,
+                                            sections = sections,
+                                            isBusy = isBusy,
+                                            onAddNode = viewModel::addOutlineNode,
+                                            onUpdateStatus = viewModel::updateOutlineNodeStatus,
+                                            onDeleteNode = viewModel::deleteOutlineNode,
+                                            onOpenNodeEditor = { node ->
+                                                viewModel.openOrCreateSectionForNode(node, sections)
+                                                currentModule = WorkspaceModule.EDITOR
+                                            }
+                                        )
+
+                                        WorkspaceModule.EDITOR -> ManuscriptEditorModule(
+                                            project = loadedProject,
+                                            sections = sections,
+                                            revisions = revisions,
+                                            selectedSectionId = selectedSectionId,
+                                            unsavedDrafts = unsavedSectionDrafts,
+                                            isBusy = isBusy,
+                                            paragraphReviewState = paragraphReviewState,
+                                            onSelectSection = viewModel::selectSection,
+                                            onUpdateDraft = viewModel::updateSectionDraft,
+                                            onCreateSection = viewModel::createSection,
+                                            onSaveSectionDraft = { sec, text, reason ->
+                                                viewModel.saveSectionDraft(
+                                                    section = sec,
+                                                    newContent = text,
+                                                    changeReason = reason
+                                                )
+                                            },
+                                            onRequestParagraphReview = { sec, text, mode ->
+                                                viewModel.requestParagraphReview(loadedProject, sec, text, mode)
+                                            },
+                                            onDecideSuggestion = viewModel::decideOnParagraphSuggestion,
+                                            onRestoreRevision = viewModel::restoreRevision
+                                        )
+
+                                        WorkspaceModule.FOOTNOTES -> FootnotesFoundationModule(
+                                            sections = sections,
+                                            sources = sources,
+                                            guideRules = guideRules,
+                                            onGoToSources = { currentModule = WorkspaceModule.SOURCES }
+                                        )
+
+                                        WorkspaceModule.SOURCES -> SourcesRepositoryModule(
+                                            project = loadedProject,
+                                            sources = sources,
+                                            isBusy = isBusy,
+                                            onAddSource = viewModel::addSource
+                                        )
+
+                                        WorkspaceModule.PRIOR_STUDIES -> PriorStudiesModule(
+                                            project = loadedProject,
+                                            sources = sources,
+                                            onGoToSources = { currentModule = WorkspaceModule.SOURCES }
+                                        )
+
+                                        WorkspaceModule.SUPERVISOR_NOTES -> SupervisorNotesModule(
+                                            notes = notes,
+                                            isBusy = isBusy,
+                                            onAddNote = viewModel::addSupervisorNote,
+                                            onUpdateStatus = viewModel::updateSupervisorNoteStatus
+                                        )
+
+                                        WorkspaceModule.INTEGRITY_REVIEW -> IntegrityAndReviewModule(
+                                            project = loadedProject,
+                                            aiLogs = aiLogs,
+                                            revisions = revisions,
+                                            sources = sources
+                                        )
+
+                                        WorkspaceModule.EXPORT -> ExportReadinessModule(
+                                            project = loadedProject,
+                                            sections = sections,
+                                            sources = sources,
+                                            guideRules = guideRules,
+                                            pendingNotesCount = notes.count {
+                                                it.statusEnum().name in listOf("NEW", "IN_PROGRESS", "NEEDS_CLARIFICATION")
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

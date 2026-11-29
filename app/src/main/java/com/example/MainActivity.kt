@@ -1,0 +1,212 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.createSavedStateHandle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.example.core.firebase.authStateFlow
+import com.example.core.firebase.configureAppCheck
+import com.example.data.ai.FirebaseRasheedAiService
+import com.example.data.guides.GuideDocumentProcessor
+import com.example.data.guides.LocalGuideStorage
+import com.example.data.repository.ResearchRepository
+import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.CreateProjectScreen
+import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.ProfileScreen
+import com.example.ui.screens.WorkspaceModule
+import com.example.ui.screens.WorkspaceShell
+import com.example.ui.state.MainViewModel
+import com.example.ui.state.UiState
+import com.example.ui.state.WorkspaceViewModel
+import com.example.ui.theme.RasheedTheme
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Must run before setContent, ViewModels, or any Firebase operation.
+        configureAppCheck(this, intent)
+        enableEdgeToEdge()
+        setContent {
+            RasheedTheme {
+                AppContent()
+            }
+        }
+    }
+}
+
+private object RasheedRoutes {
+    const val DASHBOARD = "dashboard"
+    const val PROFILE = "profile"
+    const val CREATE_PROJECT = "create_project"
+    const val WORKSPACE = "workspace/{projectId}/{module}"
+
+    fun workspace(projectId: String, module: WorkspaceModule): String =
+        "workspace/$projectId/${module.name}"
+}
+
+@Composable
+fun AppContent(auth: FirebaseAuth = Firebase.auth) {
+    val currentUser by auth.authStateFlow()
+        .collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    val user = currentUser
+
+    if (user == null) {
+        AuthScreen(onAuthSuccess = {})
+    } else {
+        key(user.uid) {
+            AuthenticatedRasheedApp(currentUserId = user.uid)
+        }
+    }
+}
+
+@Composable
+private fun AuthenticatedRasheedApp(currentUserId: String) {
+    val navController = rememberNavController()
+    val mainViewModel: MainViewModel = viewModel(
+        key = "main_$currentUserId",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY])
+                MainViewModel(
+                    repository = ResearchRepository(app),
+                    currentUserId = currentUserId
+                )
+            }
+        }
+    )
+
+    val profileState by mainViewModel.profileState.collectAsStateWithLifecycle()
+    val projectsState by mainViewModel.projectsState.collectAsStateWithLifecycle()
+    val isSaving by mainViewModel.isSaving.collectAsStateWithLifecycle()
+    val feedbackMessage by mainViewModel.feedbackMessage.collectAsStateWithLifecycle()
+    val errorMessage by mainViewModel.errorMessage.collectAsStateWithLifecycle()
+
+    NavHost(
+        navController = navController,
+        startDestination = RasheedRoutes.DASHBOARD
+    ) {
+        composable(RasheedRoutes.DASHBOARD) {
+            DashboardScreen(
+                profileState = profileState,
+                projectsState = projectsState,
+                onOpenProfile = {
+                    mainViewModel.clearMessages()
+                    navController.navigate(RasheedRoutes.PROFILE)
+                },
+                onCreateProject = {
+                    mainViewModel.clearMessages()
+                    navController.navigate(RasheedRoutes.CREATE_PROJECT)
+                },
+                onOpenProject = { projectId, module ->
+                    navController.navigate(RasheedRoutes.workspace(projectId, module))
+                },
+                onDeleteProject = { projectId ->
+                    mainViewModel.deleteProject(projectId)
+                }
+            )
+        }
+
+        composable(RasheedRoutes.PROFILE) {
+            LaunchedEffect(Unit) { mainViewModel.clearMessages() }
+            ProfileScreen(
+                profileState = profileState,
+                isSaving = isSaving,
+                errorMessage = errorMessage,
+                feedbackMessage = feedbackMessage,
+                onSaveProfile = { name, univ, coll, dept, deg, disc, fine, lang, guide ->
+                    mainViewModel.saveProfile(name, univ, coll, dept, deg, disc, fine, lang, guide)
+                },
+                onBack = { navController.popBackStack() }
+            )
+        }
+
+        composable(RasheedRoutes.CREATE_PROJECT) {
+            LaunchedEffect(Unit) { mainViewModel.clearMessages() }
+            val profile = (profileState as? UiState.Success)?.data
+            CreateProjectScreen(
+                profile = profile,
+                isSaving = isSaving,
+                errorMessage = errorMessage,
+                onCreateProject = { title, titleStatus, deg, disc, subDisc, sys, univ, coll, dept, topic, prob, temp, spat, prim, sec, lang, src ->
+                    mainViewModel.createProject(
+                        title, titleStatus, deg, disc, subDisc, sys, univ, coll, dept,
+                        topic, prob, temp, spat, prim, sec, lang, src
+                    ) { createdProjectId ->
+                        navController.navigate(
+                            RasheedRoutes.workspace(createdProjectId, WorkspaceModule.OVERVIEW)
+                        ) {
+                            popUpTo(RasheedRoutes.DASHBOARD)
+                        }
+                    }
+                },
+                onBack = { navController.popBackStack() }
+            )
+        }
+
+        composable(
+            route = RasheedRoutes.WORKSPACE,
+            arguments = listOf(
+                navArgument("projectId") { type = NavType.StringType },
+                navArgument("module") { type = NavType.StringType }
+            )
+        ) { backStackEntry ->
+            val projectId = backStackEntry.arguments?.getString("projectId").orEmpty()
+            val moduleName = backStackEntry.arguments?.getString("module").orEmpty()
+            val initialModule = remember(moduleName) {
+                WorkspaceModule.entries.firstOrNull { it.name == moduleName }
+                    ?: WorkspaceModule.OVERVIEW
+            }
+
+            val workspaceViewModel: WorkspaceViewModel = viewModel(
+                key = "ws_${currentUserId}_$projectId",
+                factory = viewModelFactory {
+                    initializer {
+                        val app = checkNotNull(this[APPLICATION_KEY])
+                        val aiService = FirebaseRasheedAiService()
+                        val guideStorage = LocalGuideStorage(app)
+                        val guideProcessor = GuideDocumentProcessor(
+                            appContext = app,
+                            storage = guideStorage,
+                            aiService = aiService
+                        )
+                        WorkspaceViewModel(
+                            repository = ResearchRepository(app),
+                            aiService = aiService,
+                            currentUserId = currentUserId,
+                            projectId = projectId,
+                            savedStateHandle = createSavedStateHandle(),
+                            localGuideStorage = guideStorage,
+                            guideDocumentProcessor = guideProcessor
+                        )
+                    }
+                }
+            )
+
+            WorkspaceShell(
+                viewModel = workspaceViewModel,
+                initialModule = initialModule,
+                onExitWorkspace = { navController.popBackStack() }
+            )
+        }
+    }
+}

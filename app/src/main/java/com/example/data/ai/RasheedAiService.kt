@@ -1,0 +1,734 @@
+package com.example.data.ai
+
+import android.util.Log
+import com.example.domain.model.AiAssistanceMode
+import com.example.domain.model.DisciplineCategory
+import com.example.domain.model.ExtractedGuidePage
+import com.example.domain.model.ExtractedRuleCategory
+import com.example.domain.model.ResearchProject
+import com.example.domain.model.RuleConfidence
+import com.google.firebase.Firebase
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.content
+import com.google.firebase.ai.type.generationConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
+import java.io.IOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.nio.channels.UnresolvedAddressException
+import java.util.concurrent.TimeoutException
+
+data class ProblematicReviewResult(
+    val alignmentAssessment: String,
+    val methodologyFit: String,
+    val keyRisksOrGaps: List<String>,
+    val suggestedRefinements: String,
+    val verificationNotice: String
+)
+
+data class ParagraphSuggestionResult(
+    val originalText: String,
+    val suggestedText: String,
+    val rationale: String,
+    val verificationNotice: String
+)
+
+enum class AiErrorCategory {
+    TRANSIENT_OVERLOAD,
+    NETWORK_FAILURE,
+    OTHER
+}
+
+class RasheedAiException(
+    val category: AiErrorCategory,
+    val userMessage: String,
+    cause: Throwable? = null
+) : Exception(userMessage, cause)
+
+data class ExtractedRuleCandidate(
+    val ruleText: String,
+    val category: ExtractedRuleCategory,
+    val sourcePage: Int,
+    val sourceExcerpt: String,
+    val confidence: RuleConfidence
+)
+
+data class GuideRuleExtractionResult(
+    val rules: List<ExtractedRuleCandidate>,
+    val statusMessage: String? = null,
+    val partialFailure: Boolean = false
+)
+
+interface RasheedAiService {
+    suspend fun reviewProblematic(project: ResearchProject): Result<ProblematicReviewResult>
+    suspend fun reviewParagraph(
+        project: ResearchProject,
+        sectionTitle: String,
+        originalParagraph: String,
+        mode: AiAssistanceMode
+    ): Result<ParagraphSuggestionResult>
+
+    suspend fun extractTextFromImage(
+        imageBytes: ByteArray,
+        mimeType: String,
+        pageNumber: Int = 1
+    ): Result<String> = Result.failure(UnsupportedOperationException("Multimodal OCR is not configured."))
+
+    suspend fun extractTextFromPdfDocument(
+        pdfBytes: ByteArray
+    ): Result<List<ExtractedGuidePage>> = Result.failure(UnsupportedOperationException("PDF multimodal OCR is not configured."))
+
+    suspend fun extractGuideRules(
+        project: ResearchProject,
+        guideTitle: String,
+        issuingInstitution: String,
+        pages: List<ExtractedGuidePage>
+    ): Result<GuideRuleExtractionResult> = Result.failure(UnsupportedOperationException("Guide rule extraction is not configured."))
+}
+
+class FirebaseRasheedAiService internal constructor(
+    private val problematicInvoker: (suspend (String) -> String?)? = null,
+    private val paragraphInvoker: (suspend (String) -> String?)? = null,
+    private val imageOcrInvoker: (suspend (ByteArray, String, Int) -> String?)? = null,
+    private val pdfOcrInvoker: (suspend (ByteArray) -> String?)? = null,
+    private val guideRulesInvoker: (suspend (String) -> String?)? = null,
+    private val requestTimeoutMs: Long = REQUEST_TIMEOUT_MS,
+    private val retryBackoffMs: List<Long> = RETRY_BACKOFF_MS,
+    private val delayFn: suspend (Long) -> Unit = { delay(it) }
+) : RasheedAiService {
+
+    constructor() : this(
+        problematicInvoker = null,
+        paragraphInvoker = null,
+        imageOcrInvoker = null,
+        pdfOcrInvoker = null,
+        guideRulesInvoker = null,
+        requestTimeoutMs = REQUEST_TIMEOUT_MS,
+        retryBackoffMs = RETRY_BACKOFF_MS,
+        delayFn = { delay(it) }
+    )
+
+    private val problematicSchema = Schema.obj(
+        properties = mapOf(
+            "alignmentAssessment" to Schema.string(
+                description = "تقييم أولي لوضوح الإشكالية وصلتها بعنوان البحث والدرجة العلمية"
+            ),
+            "methodologyFit" to Schema.string(
+                description = "تقييم ملاءمة المنهج المختار للتخصص (القانون / الشريعة / الدراسات المقارنة)"
+            ),
+            "keyRisksOrGaps" to Schema.array(
+                items = Schema.string(),
+                description = "أبرز الملاحظات المنهجية أو المخاطر البحثية المحتملة"
+            ),
+            "suggestedRefinements" to Schema.string(
+                description = "صياغة أو توجيهات مقترحة لتحسين الإشكالية مع ترك القرار للباحث"
+            ),
+            "verificationNotice" to Schema.string(
+                description = "بيان حدود التحقق وأن الذكاء الاصطناعي لا يصدر حكماً قطعياً بجدة الموضوع أو صحة المراجع غير المتاحة"
+            )
+        )
+    )
+
+    private val paragraphSchema = Schema.obj(
+        properties = mapOf(
+            "suggestedText" to Schema.string(
+                description = "النص المقترح بعد المراجعة العلمية واللغوية دون اختلاق أي نصوص قانونية أو أحكام قضائية أو مراجع"
+            ),
+            "rationale" to Schema.string(
+                description = "بيان سبب التعديل المقترح من حيث التركيب اللغوي أو التسلسل المنطقي أو الانضباط الاصطلاحي"
+            ),
+            "verificationNotice" to Schema.string(
+                description = "تنبيه حول أي ادعاءات أو إحالات تحتاج تحقق الباحث من المصادر المعتمدة"
+            )
+        )
+    )
+
+    private val pdfOcrSchema = Schema.obj(
+        properties = mapOf(
+            "pages" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "pageNumber" to Schema.integer(description = "رقم الصفحة بدءاً من 1"),
+                        "text" to Schema.string(description = "النص المستخرج من الصفحة كما ورد بدقة")
+                    )
+                ),
+                description = "قائمة الصفحات والنص المستخرج من كل صفحة"
+            )
+        )
+    )
+
+    private val guideRulesSchema = Schema.obj(
+        properties = mapOf(
+            "statusMessage" to Schema.string(
+                description = "رسالة توضيحية عند عدم العثور على قواعد واضحة أو وجود ملاحظة عن جودة النص"
+            ),
+            "rules" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "ruleText" to Schema.string(
+                            description = "نص القاعدة الأكاديمية أو الشكلية باللغة العربية بدقة دون اختلاق"
+                        ),
+                        "category" to Schema.enumeration(
+                            values = ExtractedRuleCategory.entries.map { it.wireValue },
+                            description = "تصنيف القاعدة"
+                        ),
+                        "sourcePage" to Schema.integer(
+                            description = "رقم الصفحة التي وردت فيها القاعدة في الوثيقة الأصلية"
+                        ),
+                        "sourceExcerpt" to Schema.string(
+                            description = "المقطع أو الفقرة الحرفية التي استُند إليها عند استخراج القاعدة"
+                        ),
+                        "confidence" to Schema.enumeration(
+                            values = RuleConfidence.entries.map { it.wireValue },
+                            description = "مستوى الثقة في دقة الاستخراج"
+                        )
+                    )
+                ),
+                description = "القواعد المستخرجة من الدليل الجامعي"
+            )
+        ),
+        optionalProperties = listOf("statusMessage")
+    )
+
+    private val problematicModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = MODEL_NAME,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = problematicSchema
+                temperature = 0.3f
+            },
+            systemInstruction = content {
+                text(RASHEED_SYSTEM_INSTRUCTION)
+            }
+        )
+    }
+
+    private val paragraphModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = MODEL_NAME,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = paragraphSchema
+                temperature = 0.25f
+            },
+            systemInstruction = content {
+                text(RASHEED_SYSTEM_INSTRUCTION)
+            }
+        )
+    }
+
+    private val ocrTextModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = MODEL_NAME,
+            generationConfig = generationConfig {
+                temperature = 0.1f
+            }
+        )
+    }
+
+    private val pdfOcrModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = MODEL_NAME,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = pdfOcrSchema
+                temperature = 0.1f
+            }
+        )
+    }
+
+    private val guideRulesModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = MODEL_NAME,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = guideRulesSchema
+                temperature = 0.15f
+            },
+            systemInstruction = content {
+                text(RASHEED_SYSTEM_INSTRUCTION)
+            }
+        )
+    }
+
+    override suspend fun reviewProblematic(project: ResearchProject): Result<ProblematicReviewResult> {
+        val disciplineGuidance = disciplineContext(project)
+        val prompt = """
+            قم بتقييم أولي منهجي لمشروع الرسالة التالي وفق هوية الباحث واختياراته:
+            - العنوان (${project.titleStatusEnum().labelAr}): ${project.title}
+            - الدرجة العلمية: ${project.degreeEnum().labelAr} (${project.degreeEnum().guidanceSummaryAr})
+            - التخصص: ${project.disciplineEnum().labelAr}
+            - النظام القانوني / المذهب المعتمد: ${project.legalSystemOrMadhhab.orEmpty().ifBlank { "غير محدد بعد" }}
+            - المنهج الرئيسي: ${project.primaryMethodology}
+            - المناهج المساعدة: ${project.secondaryMethodologies.joinToString("، ").ifBlank { "لا توجد" }}
+            - موضوع البحث: ${project.researchTopic.ifBlank { "غير مدخل بعد" }}
+            - الإشكالية الأولية: ${project.initialProblematic.ifBlank { "غير مدخلة بعد" }}
+            - المجال الزمني والمكاني: ${project.temporalScope.orEmpty()} | ${project.spatialScope.orEmpty()}
+            $disciplineGuidance
+            
+            التعليمات الصارمة:
+            - التزم باللغة العربية الأكاديمية الرصينة دون عبارات آلية متكررة.
+            - لا تقرر أن الموضوع جديد أو لم يُبحث سابقاً؛ بل أشر فقط إلى مواضع التحقق المطلوبة.
+            - لا تختلق أي نصوص تشريعية أو أحكام قضائية أو مراجع أو أرقام صفحات.
+        """.trimIndent()
+
+        return executeWithResilience(tag = "Problematic review") {
+            val rawJson = if (problematicInvoker != null) {
+                problematicInvoker.invoke(prompt)
+            } else {
+                problematicModel.generateContent(prompt).text
+            } ?: throw IllegalStateException("أعاد النموذج استجابة فارغة.")
+
+            val json = JSONObject(rawJson)
+            val risksArray = json.optJSONArray("keyRisksOrGaps")
+            val risks = buildList {
+                if (risksArray != null) {
+                    for (i in 0 until risksArray.length()) {
+                        add(risksArray.optString(i))
+                    }
+                }
+            }.filter { it.isNotBlank() }
+
+            ProblematicReviewResult(
+                alignmentAssessment = json.optString("alignmentAssessment"),
+                methodologyFit = json.optString("methodologyFit"),
+                keyRisksOrGaps = risks,
+                suggestedRefinements = json.optString("suggestedRefinements"),
+                verificationNotice = json.optString(
+                    "verificationNotice",
+                    "هذا التقييم استرشادي فقط ولا يغني عن مراجعة المصادر الأولية وتوجيهات المشرف."
+                )
+            )
+        }
+    }
+
+    override suspend fun reviewParagraph(
+        project: ResearchProject,
+        sectionTitle: String,
+        originalParagraph: String,
+        mode: AiAssistanceMode
+    ): Result<ParagraphSuggestionResult> {
+        if (originalParagraph.isBlank()) {
+            return Result.failure(
+                RasheedAiException(
+                    category = AiErrorCategory.OTHER,
+                    userMessage = "يرجى كتابة نص في المقطع قبل طلب المراجعة."
+                )
+            )
+        }
+
+        val disciplineGuidance = disciplineContext(project)
+        val modeDesc = when (mode) {
+            AiAssistanceMode.RESEARCHER_ASSIST -> "نمط مساعدة الباحث: تصحيح لغوي وأسلوبي وتنظيمي مع الحفاظ التام على أفكار الباحث."
+            AiAssistanceMode.EDITORIAL_ASSIST -> "نمط المساعدة التحريرية: تحسين سبك الفقرة والربط المنطقي دون تغيير الدلالة أو اختلاق معلومات."
+            AiAssistanceMode.ANALYTICAL_ASSIST -> "نمط المساعدة التحليلية: اختبار قوة الحجة وتحديد مواضع الاستدلال التي تحتاج سنداً أو مناقشة."
+        }
+        val prompt = """
+            المشروع: ${project.title}
+            الدرجة العلمية: ${project.degreeEnum().labelAr}
+            التخصص: ${project.disciplineEnum().labelAr}
+            المنهج الرئيسي: ${project.primaryMethodology}
+            عنوان المبحث/المطلب: $sectionTitle
+            $disciplineGuidance
+            $modeDesc
+            
+            النص الأصلي للباحث:
+            \"\"\"
+            $originalParagraph
+            \"\"\"
+            
+            التعليمات الصارمة:
+            - حافظ على النص العربي الأكاديمي الأصيل وتجنب الترجمة الحرفية أو الحشو.
+            - حافظ على أي عبارات فرنسية أو إنجليزية واردة في المتن إذا كانت مصطلحات علمية أو إحالات مقصودة.
+            - يُمنع منعاً باتاً اختلاق أرقام فصول قانونية أو قرارات قضائية أو مراجع أو أرقام صفحات غير موجودة في النص.
+            - إذا تضمن النص معلومة غير مسندة، نبه الباحث في verificationNotice بعبارة واضحة مثل: «لم أعثر على دليل كافٍ في المصادر المتاحة للتحقق من هذه المعلومة».
+        """.trimIndent()
+
+        return executeWithResilience(tag = "Paragraph review") {
+            val rawJson = if (paragraphInvoker != null) {
+                paragraphInvoker.invoke(prompt)
+            } else {
+                paragraphModel.generateContent(prompt).text
+            } ?: throw IllegalStateException("أعاد النموذج استجابة فارغة.")
+
+            val json = JSONObject(rawJson)
+            ParagraphSuggestionResult(
+                originalText = originalParagraph,
+                suggestedText = json.optString("suggestedText", originalParagraph),
+                rationale = json.optString("rationale"),
+                verificationNotice = json.optString(
+                    "verificationNotice",
+                    "يبقى قرار اعتماد التعديل أو رفضه بيد الباحث."
+                )
+            )
+        }
+    }
+
+    override suspend fun extractTextFromImage(
+        imageBytes: ByteArray,
+        mimeType: String,
+        pageNumber: Int
+    ): Result<String> {
+        if (imageBytes.isEmpty()) {
+            return Result.failure(
+                RasheedAiException(
+                    category = AiErrorCategory.OTHER,
+                    userMessage = "ملف الصورة فارغ ولا يمكن استخراج النص منه."
+                )
+            )
+        }
+        val prompt = """
+            استخرج جميع النصوص المكتوبة في هذه الصورة (صفحة رقم $pageNumber) بدقة تامة كما وردت، بالعربية وأي عبارات فرنسية أو إنجليزية مرفقة.
+            لا تلخّص ولا تضف أي تعليقات أو مقدمات، وأعد النص المستخرج فقط مع الحفاظ على ترتيب الفقرات والأرقام.
+            إذا كانت الصورة خالية من النص أو غير مقروءة تماماً، أعد نصاً فارغاً.
+        """.trimIndent()
+
+        return executeWithResilience(tag = "Image OCR (page $pageNumber)") {
+            val text = if (imageOcrInvoker != null) {
+                imageOcrInvoker.invoke(imageBytes, mimeType, pageNumber)
+            } else {
+                ocrTextModel.generateContent(
+                    content {
+                        inlineData(imageBytes, mimeType)
+                        text(prompt)
+                    }
+                ).text
+            }
+            text?.trim().orEmpty()
+        }
+    }
+
+    override suspend fun extractTextFromPdfDocument(
+        pdfBytes: ByteArray
+    ): Result<List<ExtractedGuidePage>> {
+        if (pdfBytes.isEmpty()) {
+            return Result.failure(
+                RasheedAiException(
+                    category = AiErrorCategory.OTHER,
+                    userMessage = "ملف PDF فارغ ولا يمكن قراءته."
+                )
+            )
+        }
+        val prompt = """
+            استخرج النص الكامل من كل صفحة في ملف PDF المرفق بدقة تامة كما ورد (بالعربية وبأي مصطلحات أجنبية).
+            حافظ على أرقام الصفحات الفعلية من 1 إلى آخر صفحة، ولا تختلق أي فقرة غير ظاهرة في المستند.
+        """.trimIndent()
+
+        return executeWithResilience(tag = "PDF Multimodal OCR") {
+            val rawJson = if (pdfOcrInvoker != null) {
+                pdfOcrInvoker.invoke(pdfBytes)
+            } else {
+                pdfOcrModel.generateContent(
+                    content {
+                        inlineData(pdfBytes, "application/pdf")
+                        text(prompt)
+                    }
+                ).text
+            } ?: throw IllegalStateException("أعاد النموذج استجابة فارغة.")
+
+            val json = JSONObject(rawJson)
+            val pagesArr = json.optJSONArray("pages")
+            buildList {
+                if (pagesArr != null) {
+                    for (i in 0 until pagesArr.length()) {
+                        val obj = pagesArr.optJSONObject(i) ?: continue
+                        val pageNum = obj.optInt("pageNumber", i + 1).coerceAtLeast(1)
+                        val pageText = obj.optString("text").trim()
+                        add(ExtractedGuidePage(pageNumber = pageNum, text = pageText))
+                    }
+                }
+            }
+        }
+    }
+
+    override suspend fun extractGuideRules(
+        project: ResearchProject,
+        guideTitle: String,
+        issuingInstitution: String,
+        pages: List<ExtractedGuidePage>
+    ): Result<GuideRuleExtractionResult> {
+        val nonBlankPages = pages.filter { it.text.isNotBlank() }
+        if (nonBlankPages.isEmpty()) {
+            return Result.success(
+                GuideRuleExtractionResult(
+                    rules = emptyList(),
+                    statusMessage = "لم يُعثر على نص قابل للتحليل لاستخراج قواعد منه."
+                )
+            )
+        }
+
+        val maxPage = nonBlankPages.maxOf { it.pageNumber }.coerceAtLeast(1)
+        val pageChunks = chunkGuidePages(nonBlankPages, maxChunkChars = 8_000)
+        val collectedRules = mutableListOf<ExtractedRuleCandidate>()
+        var lastStatusMessage: String? = null
+        var lastChunkError: Throwable? = null
+        var succeededChunks = 0
+
+        for (chunk in pageChunks) {
+            val formattedPages = chunk.joinToString("\n\n") { page ->
+                "[صفحة ${page.pageNumber}]\n${page.text.trim()}"
+            }
+            val prompt = """
+                حلّل المقتطف التالي من دليل الباحث الجامعي لاستخراج القواعد الأكاديمية والشكلية والمنهجية المحددة فقط:
+                - عنوان الدليل: $guideTitle
+                - الجهة المصدرة: ${issuingInstitution.ifBlank { "غير محددة" }}
+                - سياق المشروع البحثي: ${project.degreeEnum().labelAr} في ${project.disciplineEnum().labelAr}
+
+                النص المرقم بالصفحات:
+                $formattedPages
+
+                تعليمات صارمة:
+                1. استخرج فقط القواعد الصريحة الواردة في النص أعلاه؛ يُمنع منعاً باتاً اختلاق أي قاعدة أو رقم صفحة أو اقتباس غير موجود.
+                2. اكتب ruleText بلغة عربية أكاديمية دقيقة وواضحة.
+                3. انسخ في sourceExcerpt الفقرة أو الجملة الحرفية من النص أعلاه كما وردت.
+                4. ضع في sourcePage رقم الصفحة الصحيح من علامة [صفحة X].
+                5. صمّم category حصراً من القيم المعتمدة: structure, page-limit, fonts, margins, headings, footnotes, citations, bibliography, tables, appendices, indexes, submission, defense, other.
+                6. إذا لم يتضمن المقتطف أي قواعد توجيهية، أعد قائمة rules فارغة مع رسالة توضيحية في statusMessage.
+            """.trimIndent()
+
+            val chunkResult = executeWithResilience(tag = "Guide rule extraction") {
+                val rawJson = if (guideRulesInvoker != null) {
+                    guideRulesInvoker.invoke(prompt)
+                } else {
+                    guideRulesModel.generateContent(prompt).text
+                } ?: throw IllegalStateException("أعاد النموذج استجابة فارغة.")
+
+                parseGuideRulesJson(rawJson, maxPage)
+            }
+
+            chunkResult.onSuccess { parsed ->
+                succeededChunks++
+                collectedRules.addAll(parsed.rules)
+                if (!parsed.statusMessage.isNullOrBlank()) {
+                    lastStatusMessage = parsed.statusMessage
+                }
+            }.onFailure { err ->
+                lastChunkError = err
+            }
+        }
+
+        if (succeededChunks == 0) {
+            val errorToThrow = lastChunkError ?: IllegalStateException("تعذّر استخراج القواعد من الدليل.")
+            return Result.failure(
+                if (errorToThrow is RasheedAiException) errorToThrow
+                else toRasheedAiException(errorToThrow)
+            )
+        }
+
+        val deduplicated = collectedRules
+            .distinctBy { "${it.sourcePage}|${it.ruleText.trim()}" }
+
+        val partialFailure = succeededChunks < pageChunks.size
+        val statusMsg = when {
+            partialFailure -> "تم استخراج قواعد من $succeededChunks من أصل ${pageChunks.size} أجزاء من الدليل؛ تعذّر تحليل الأجزاء المتبقية."
+            deduplicated.isEmpty() -> lastStatusMessage ?: "لم يعثر المساعد على قواعد أكاديمية صريحة في النص المستخرج."
+            else -> lastStatusMessage
+        }
+
+        return Result.success(
+            GuideRuleExtractionResult(
+                rules = deduplicated,
+                statusMessage = statusMsg,
+                partialFailure = partialFailure
+            )
+        )
+    }
+
+    internal fun parseGuideRulesJson(rawJson: String, maxPage: Int): GuideRuleExtractionResult {
+        val json = JSONObject(rawJson)
+        val statusMsg = json.optString("statusMessage").trim().ifEmpty { null }
+        val rulesArr = json.optJSONArray("rules")
+        val parsedRules = buildList {
+            if (rulesArr != null) {
+                for (i in 0 until rulesArr.length()) {
+                    val item = rulesArr.optJSONObject(i) ?: continue
+                    val ruleText = item.optString("ruleText").trim()
+                    if (ruleText.isBlank()) continue
+                    val rawPage = item.optInt("sourcePage", 1)
+                    val page = rawPage.coerceIn(1, maxPage.coerceAtLeast(1))
+                    val excerpt = item.optString("sourceExcerpt").trim()
+                    val category = ExtractedRuleCategory.fromWireValue(item.optString("category"))
+                    val confidence = RuleConfidence.fromWireValue(item.optString("confidence"))
+                    add(
+                        ExtractedRuleCandidate(
+                            ruleText = ruleText.take(2000),
+                            category = category,
+                            sourcePage = page,
+                            sourceExcerpt = excerpt.take(4000),
+                            confidence = confidence
+                        )
+                    )
+                }
+            }
+        }
+        return GuideRuleExtractionResult(rules = parsedRules, statusMessage = statusMsg)
+    }
+
+    private fun chunkGuidePages(
+        pages: List<ExtractedGuidePage>,
+        maxChunkChars: Int
+    ): List<List<ExtractedGuidePage>> {
+        val chunks = mutableListOf<List<ExtractedGuidePage>>()
+        var currentChunk = mutableListOf<ExtractedGuidePage>()
+        var currentSize = 0
+        for (page in pages) {
+            val pageSize = page.text.length + 24
+            if (currentChunk.isNotEmpty() && currentSize + pageSize > maxChunkChars) {
+                chunks.add(currentChunk)
+                currentChunk = mutableListOf()
+                currentSize = 0
+            }
+            currentChunk.add(page)
+            currentSize += pageSize
+        }
+        if (currentChunk.isNotEmpty()) {
+            chunks.add(currentChunk)
+        }
+        return chunks
+    }
+
+    private suspend fun <T> executeWithResilience(
+        tag: String,
+        block: suspend () -> T
+    ): Result<T> {
+        var lastError: Throwable? = null
+        val maxAttempts = retryBackoffMs.size + 1
+
+        for (attempt in 0 until maxAttempts) {
+            try {
+                val value = withTimeout(requestTimeoutMs) {
+                    block()
+                }
+                return Result.success(value)
+            } catch (e: TimeoutCancellationException) {
+                lastError = e
+                Log.w(TAG, "$tag timed out after ${requestTimeoutMs}ms (attempt ${attempt + 1}/$maxAttempts)", e)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                lastError = e
+                val category = classifyAiError(e)
+                if (category != AiErrorCategory.TRANSIENT_OVERLOAD) {
+                    Log.e(TAG, "$tag failed with $category", e)
+                    return Result.failure(toRasheedAiException(e, category))
+                }
+                Log.w(TAG, "$tag hit transient overload (attempt ${attempt + 1}/$maxAttempts)", e)
+            }
+
+            if (attempt < retryBackoffMs.size) {
+                delayFn(retryBackoffMs[attempt])
+            }
+        }
+
+        val finalCause = lastError ?: IllegalStateException("فشل تنفيذ طلب الذكاء الاصطناعي.")
+        val finalCategory = classifyAiError(finalCause)
+        Log.e(TAG, "$tag exhausted retries ($finalCategory)", finalCause)
+        return Result.failure(toRasheedAiException(finalCause, finalCategory))
+    }
+
+    private fun disciplineContext(project: ResearchProject): String = when (project.disciplineEnum()) {
+        DisciplineCategory.LAW ->
+            "ضابط التخصص القانوني: ميّز بدقة بين النص التشريعي النافذ والملغى والمحين، والأحكام القضائية، والفقه القانوني. عند اختيار القانون التونسي، تُعطى الأولوية للنصوص الرسمية والرائد الرسمي والأحكام الموثقة."
+        DisciplineCategory.ISLAMIC_STUDIES ->
+            "ضابط التخصص الشرعي: حرّر محل النزاع، وانسب الأقوال إلى مذاهبها وأصحابها بدقة، وفرّق بين المتن والشرح والتحقيق، وتجنب خلط المذاهب."
+        DisciplineCategory.COMPARATIVE ->
+            "ضابط الدراسات المقارنة: عالج كل نظام قانوني أو مذهب فقهي في إطاره ومصادره أولاً، ثم بيّن أوجه الاتفاق والاختلاف وأسبابها دون إسقاط اصطلاحي."
+    }
+
+    companion object {
+        private const val TAG = "RasheedAiService"
+        const val MODEL_NAME = "gemini-3.8-flash"
+        const val REQUEST_TIMEOUT_MS = 20_000L
+        val RETRY_BACKOFF_MS = listOf(2_000L, 5_000L)
+        const val MSG_TRANSIENT_OVERLOAD = "الخدمة مشغولة مؤقتاً، جرّب بعد قليل"
+        const val MSG_NETWORK_FAILURE = "تعذّر الاتصال"
+
+        private val HTTP_5XX_REGEX = Regex("""\b5\d{2}\b""")
+
+        internal fun classifyAiError(error: Throwable): AiErrorCategory {
+            val chain = generateSequence(error) { it.cause }.toList()
+
+            if (chain.any {
+                    it is TimeoutCancellationException ||
+                        it is TimeoutException ||
+                        it is SocketTimeoutException
+                }
+            ) {
+                return AiErrorCategory.TRANSIENT_OVERLOAD
+            }
+
+            val messages = chain.mapNotNull { it.message?.lowercase() }
+            val isTransientMessage = messages.any { msg ->
+                msg.contains("deadline expired") ||
+                    msg.contains("high demand") ||
+                    msg.contains("overloaded") ||
+                    msg.contains("resource exhausted") ||
+                    msg.contains("too many requests") ||
+                    msg.contains("429") ||
+                    msg.contains("service unavailable") ||
+                    msg.contains("internal server error") ||
+                    msg.contains("bad gateway") ||
+                    msg.contains("gateway timeout") ||
+                    HTTP_5XX_REGEX.containsMatchIn(msg)
+            }
+            if (isTransientMessage) {
+                return AiErrorCategory.TRANSIENT_OVERLOAD
+            }
+
+            val isNetworkCause = chain.any {
+                it is UnknownHostException ||
+                    it is ConnectException ||
+                    it is NoRouteToHostException ||
+                    it is UnresolvedAddressException ||
+                    it is IOException
+            } || messages.any { msg ->
+                msg.contains("unable to resolve host") ||
+                    msg.contains("failed to connect") ||
+                    msg.contains("network is unreachable") ||
+                    msg.contains("connection reset") ||
+                    msg.contains("broken pipe") ||
+                    msg.contains("network error")
+            }
+            if (isNetworkCause) {
+                return AiErrorCategory.NETWORK_FAILURE
+            }
+
+            return AiErrorCategory.OTHER
+        }
+
+        internal fun toRasheedAiException(
+            error: Throwable,
+            category: AiErrorCategory = classifyAiError(error)
+        ): RasheedAiException {
+            val message = when (category) {
+                AiErrorCategory.TRANSIENT_OVERLOAD -> MSG_TRANSIENT_OVERLOAD
+                AiErrorCategory.NETWORK_FAILURE -> MSG_NETWORK_FAILURE
+                AiErrorCategory.OTHER -> error.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: "تعذّر إتمام الطلب عبر خدمة الذكاء الاصطناعي."
+            }
+            return RasheedAiException(
+                category = category,
+                userMessage = message,
+                cause = error
+            )
+        }
+
+        private val RASHEED_SYSTEM_INSTRUCTION = """
+            أنت المساعد البحثي الأكاديمي «رَشيد» المخصص لمساعدة الباحث الفرد في إعداد الرسائل والأطروحات العلمية.
+            المبادئ الملزمة:
+            1. الباحث هو صاحب المشروع العلمي والمسؤول عن اختياراته ونتائجه؛ دورك استشاري تحليلي وتحريري فقط.
+            2. يُمنع منعاً باتاً اختلاق أي نص قانوني أو فصل تشريعي أو قرار قضائي أو مرجع علمي أو اقتباس أو رقم صفحة.
+            3. عند غياب السند الكافي في المصادر المتاحة، صرّح بوضوح: «لم أعثر على دليل كافٍ في المصادر المتاحة للتحقق من هذه المعلومة».
+            4. التزم بالفصحى الأكاديمية الرصينة وتجنب العبارات الآلية النمطية والحشو والتكرار.
+            5. احترم الفروق الجوهرية بين البحث القانوني، والبحث الشرعي، والبحث المقارن.
+        """.trimIndent()
+    }
+}

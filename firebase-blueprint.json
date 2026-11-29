@@ -1,0 +1,305 @@
+{
+  "entities": {
+    "ResearcherProfile": {
+      "title": "ResearcherProfile",
+      "description": "Individual researcher academic profile (private, single-researcher scope).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Authenticated Firebase UID" },
+        "displayName": { "type": "string", "description": "Name used by researcher in thesis projects" },
+        "university": { "type": "string", "description": "University name" },
+        "college": { "type": "string", "description": "College or institute name" },
+        "department": { "type": "string", "description": "Department or specialty" },
+        "degreeLevel": {
+          "type": "string",
+          "enum": ["LICENSE", "MASTER", "DOCTORATE", "INDEPENDENT"],
+          "description": "Academic degree level"
+        },
+        "discipline": {
+          "type": "string",
+          "enum": ["LAW", "ISLAMIC_STUDIES", "COMPARATIVE"],
+          "description": "Primary research discipline"
+        },
+        "fineSpecialty": { "type": "string", "description": "Fine specialization" },
+        "researchLanguage": {
+          "type": "string",
+          "enum": ["ARABIC", "ARABIC_FRENCH", "ARABIC_ENGLISH", "MULTILINGUAL"],
+          "description": "Primary and mixed research language"
+        },
+        "approvedGuideName": { "type": "string", "description": "Approved university guide reference" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" }
+      },
+      "required": ["userId", "displayName", "createdAt", "updatedAt"]
+    },
+    "ResearchProject": {
+      "title": "ResearchProject",
+      "description": "Independent thesis or dissertation project with isolated identity, plan, sources, and history.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "titleStatus": { "type": "string", "enum": ["TEMPORARY", "FINAL"] },
+        "degreeLevel": { "type": "string", "enum": ["LICENSE", "MASTER", "DOCTORATE", "INDEPENDENT"] },
+        "discipline": { "type": "string", "enum": ["LAW", "ISLAMIC_STUDIES", "COMPARATIVE"] },
+        "subDiscipline": { "type": "string" },
+        "legalSystemOrMadhhab": { "type": "string" },
+        "university": { "type": "string" },
+        "college": { "type": "string" },
+        "department": { "type": "string" },
+        "researchTopic": { "type": "string" },
+        "initialProblematic": { "type": "string" },
+        "temporalScope": { "type": "string" },
+        "spatialScope": { "type": "string" },
+        "primaryMethodology": { "type": "string" },
+        "secondaryMethodologies": { "type": "array" },
+        "methodologyNotes": { "type": "string" },
+        "language": { "type": "string", "enum": ["ARABIC", "ARABIC_FRENCH", "ARABIC_ENGLISH", "MULTILINGUAL"] },
+        "initialPrimarySources": { "type": "string" },
+        "status": { "type": "string", "enum": ["PLANNING", "WRITING", "REVIEWING", "COMPLETED"] },
+        "lastOpenedSectionTitle": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "title",
+        "titleStatus",
+        "degreeLevel",
+        "discipline",
+        "researchTopic",
+        "initialProblematic",
+        "primaryMethodology",
+        "language",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OutlineNode": {
+      "title": "OutlineNode",
+      "description": "Hierarchical thesis plan node (Part, Chapter, Section, Subsection, Branch).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "parentId": { "type": "string" },
+        "level": { "type": "string", "enum": ["PART", "CHAPTER", "SECTION", "SUBSECTION", "BRANCH"] },
+        "title": { "type": "string" },
+        "orderIndex": { "type": "integer" },
+        "notes": { "type": "string" },
+        "status": { "type": "string", "enum": ["PLANNED", "IN_PROGRESS", "DRAFTED", "REVIEWED"] },
+        "linkedSectionId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "projectId", "level", "title", "orderIndex", "status", "createdAt", "updatedAt"]
+    },
+    "DocumentSection": {
+      "title": "DocumentSection",
+      "description": "Manuscript text section supporting Arabic RTL and embedded French/English academic citations.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "outlineNodeId": { "type": "string" },
+        "title": { "type": "string" },
+        "content": { "type": "string" },
+        "wordCount": { "type": "integer" },
+        "lastChangeReason": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "projectId", "title", "content", "wordCount", "createdAt", "updatedAt"]
+    },
+    "RevisionEntry": {
+      "title": "RevisionEntry",
+      "description": "Immutable revision history snapshot preserving original researcher text.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "sectionId": { "type": "string" },
+        "sectionTitle": { "type": "string" },
+        "previousContent": { "type": "string" },
+        "newContent": { "type": "string" },
+        "actionType": { "type": "string", "enum": ["MANUAL", "AI_ACCEPTED", "AI_MODIFIED", "RESTORE"] },
+        "changeReason": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "projectId", "sectionId", "sectionTitle", "previousContent", "newContent", "actionType", "changeReason", "createdAt"]
+    },
+    "ResearchSource": {
+      "title": "ResearchSource",
+      "description": "Bibliographic source entry for books, legislation, rulings, articles, or heritage manuscripts.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "sourceType": { "type": "string", "enum": ["BOOK", "ARTICLE", "THESIS", "LEGISLATION", "COURT_RULING", "HERITAGE_BOOK", "WEB_SOURCE", "OTHER"] },
+        "title": { "type": "string" },
+        "author": { "type": "string" },
+        "publisher": { "type": "string" },
+        "edition": { "type": "string" },
+        "year": { "type": "string" },
+        "volumeOrPart": { "type": "string" },
+        "pageRange": { "type": "string" },
+        "legalStatus": { "type": "string" },
+        "madhhabOrJurisdiction": { "type": "string" },
+        "readingSummary": { "type": "string" },
+        "literalQuote": { "type": "string" },
+        "researcherComment": { "type": "string" },
+        "urlOrIdentifier": { "type": "string" },
+        "verifiedByResearcher": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "projectId", "sourceType", "title", "author", "verifiedByResearcher", "createdAt", "updatedAt"]
+    },
+    "SupervisorNote": {
+      "title": "SupervisorNote",
+      "description": "Researcher-entered supervisor directive tracked per project (no supervisor login).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "targetSectionTitle": { "type": "string" },
+        "noteText": { "type": "string" },
+        "noteType": { "type": "string", "enum": ["DELETE", "ADD", "REPHRASE", "EXPAND", "CONDENSE", "ADD_SOURCE", "OUTLINE_EDIT", "METHODOLOGY_FIX", "RESULT_REVIEW"] },
+        "status": { "type": "string", "enum": ["NEW", "IN_PROGRESS", "IMPLEMENTED", "PARTIAL", "NOT_IMPLEMENTED", "NEEDS_CLARIFICATION"] },
+        "resolutionReason": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "projectId", "targetSectionTitle", "noteText", "noteType", "status", "createdAt", "updatedAt"]
+    },
+    "UniversityGuideRule": {
+      "title": "UniversityGuideRule",
+      "description": "Verified or candidate academic rule extracted or entered from a university thesis guide.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "guideName": { "type": "string" },
+        "issuingBody": { "type": "string" },
+        "pageNumber": { "type": "string" },
+        "ruleCategory": { "type": "string", "enum": ["STRUCTURE", "FORMATTING", "CITATIONS", "BIBLIOGRAPHY", "PAGES", "OTHER"] },
+        "ruleText": { "type": "string" },
+        "sourceExcerpt": { "type": "string" },
+        "clarityLevel": { "type": "string", "enum": ["CLEAR", "AMBIGUOUS", "CONFLICTING"] },
+        "confirmedByResearcher": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "projectId", "guideName", "issuingBody", "pageNumber", "ruleCategory", "ruleText", "clarityLevel", "confirmedByResearcher", "createdAt", "updatedAt"]
+    },
+    "UniversityGuide": {
+      "title": "UniversityGuide",
+      "description": "Uploaded university/faculty/department guide metadata and local file reference with extraction status.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "guideId": { "type": "string" },
+        "title": { "type": "string" },
+        "issuingInstitution": { "type": "string" },
+        "guideScope": { "type": "string", "enum": ["UNIVERSITY", "FACULTY", "DEPARTMENT", "PROGRAM"] },
+        "versionOrDate": { "type": "string" },
+        "mimeType": { "type": "string" },
+        "originalFileName": { "type": "string" },
+        "pageCount": { "type": "integer" },
+        "localFilePath": { "type": "string" },
+        "extractionStatus": { "type": "string", "enum": ["QUEUED", "EXTRACTING", "EXTRACTED", "REVIEWING", "COMPLETED", "FAILED", "PARTIAL"] },
+        "statusMessage": { "type": "string" },
+        "extractedText": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "projectId", "guideId", "title", "issuingInstitution", "guideScope", "mimeType", "originalFileName", "pageCount", "localFilePath", "extractionStatus", "createdAt", "updatedAt"]
+    },
+    "GuideRule": {
+      "title": "GuideRule",
+      "description": "Structured academic rule extracted from a university guide or added manually, pending researcher approval.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "guideId": { "type": "string" },
+        "guideTitle": { "type": "string" },
+        "issuingInstitution": { "type": "string" },
+        "versionOrDate": { "type": "string" },
+        "ruleText": { "type": "string" },
+        "category": { "type": "string", "enum": ["STRUCTURE", "PAGE_LIMIT", "FONTS", "MARGINS", "HEADINGS", "FOOTNOTES", "CITATIONS", "BIBLIOGRAPHY", "TABLES", "APPENDICES", "INDEXES", "SUBMISSION", "DEFENSE", "OTHER"] },
+        "sourcePage": { "type": "integer" },
+        "sourceExcerpt": { "type": "string" },
+        "confidence": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH"] },
+        "researcherApproval": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "manualEntry": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "projectId", "guideId", "guideTitle", "issuingInstitution", "ruleText", "category", "sourcePage", "sourceExcerpt", "confidence", "researcherApproval", "manualEntry", "createdAt", "updatedAt"]
+    },
+    "AiInterventionLog": {
+      "title": "AiInterventionLog",
+      "description": "Transparency log recording Gemini suggestions and researcher acceptance/rejection decisions.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "sectionId": { "type": "string" },
+        "assistanceMode": { "type": "string", "enum": ["RESEARCHER_ASSIST", "EDITORIAL_ASSIST", "ANALYTICAL_ASSIST"] },
+        "taskLabel": { "type": "string" },
+        "originalText": { "type": "string" },
+        "suggestedText": { "type": "string" },
+        "rationale": { "type": "string" },
+        "decision": { "type": "string", "enum": ["PENDING", "ACCEPTED", "MODIFIED", "REJECTED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "projectId", "assistanceMode", "taskLabel", "originalText", "suggestedText", "decision", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/ResearcherProfile" },
+      "description": "Private researcher academic profile."
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/ResearchProject" },
+      "description": "Independent research project owned by the single researcher."
+    },
+    "/users/{userId}/projects/{projectId}/outline_nodes/{nodeId}": {
+      "schema": { "$ref": "#/entities/OutlineNode" },
+      "description": "Project outline hierarchy nodes."
+    },
+    "/users/{userId}/projects/{projectId}/sections/{sectionId}": {
+      "schema": { "$ref": "#/entities/DocumentSection" },
+      "description": "Manuscript text sections."
+    },
+    "/users/{userId}/projects/{projectId}/revisions/{revisionId}": {
+      "schema": { "$ref": "#/entities/RevisionEntry" },
+      "description": "Immutable revision snapshots for manuscript sections."
+    },
+    "/users/{userId}/projects/{projectId}/sources/{sourceId}": {
+      "schema": { "$ref": "#/entities/ResearchSource" },
+      "description": "Project bibliographic sources and reading cards."
+    },
+    "/users/{userId}/projects/{projectId}/supervisor_notes/{noteId}": {
+      "schema": { "$ref": "#/entities/SupervisorNote" },
+      "description": "Researcher-entered supervisor notes."
+    },
+    "/users/{userId}/projects/{projectId}/university_guides/{guideId}": {
+      "schema": { "$ref": "#/entities/UniversityGuide" },
+      "description": "Uploaded university guide metadata and extracted text."
+    },
+    "/users/{userId}/projects/{projectId}/university_guides/{guideId}/rules/{ruleId}": {
+      "schema": { "$ref": "#/entities/GuideRule" },
+      "description": "Structured rules extracted from a university guide or added manually."
+    },
+    "/users/{userId}/projects/{projectId}/ai_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AiInterventionLog" },
+      "description": "Scientific integrity AI intervention log."
+    }
+  }
+}
