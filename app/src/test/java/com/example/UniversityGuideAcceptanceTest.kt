@@ -7,6 +7,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.ai.ExtractedRuleCandidate
@@ -47,6 +48,7 @@ import com.example.ui.theme.RasheedTheme
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
@@ -88,7 +90,7 @@ import javax.imageio.ImageIO
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [36], qualifiers = "w800dp-h1600dp")
 class UniversityGuideAcceptanceTest {
 
     @get:Rule
@@ -367,6 +369,7 @@ class UniversityGuideAcceptanceTest {
     fun setup() {
         Dispatchers.setMain(testDispatcher)
         context = ApplicationProvider.getApplicationContext()
+        PDFBoxResourceLoader.init(context)
         if (FirebaseApp.getApps(context).isEmpty()) {
             FirebaseApp.initializeApp(context)
         }
@@ -748,23 +751,25 @@ class UniversityGuideAcceptanceTest {
         }
 
         // Scroll & verify conflict banner rendered
-        composeRule.onNodeWithTag("guide_conflicts_banner").assertIsDisplayed()
+        composeRule.onNodeWithTag("guide_conflicts_banner").performScrollTo().assertIsDisplayed()
         // Approve rule_1
-        composeRule.onNodeWithTag("approve_rule_btn_rule_1").performClick()
+        composeRule.onNodeWithTag("approve_rule_btn_rule_1").performScrollTo().performClick()
         assertEquals(listOf("rule_1"), approvedIds)
 
         // Filter to Approved -> rule_1 hidden, rule_2 shown
-        composeRule.onNodeWithTag("rule_filter_approved").performClick()
-        composeRule.onNodeWithTag("rule_card_rule_2").assertIsDisplayed()
+        composeRule.onNodeWithTag("rule_filter_approved").performScrollTo().performClick()
+        composeRule.onNodeWithTag("rule_card_rule_2").performScrollTo().assertIsDisplayed()
 
         // Inline edit rule_2
-        composeRule.onNodeWithTag("edit_rule_btn_rule_2").performClick()
-        composeRule.onNodeWithTag("edit_rule_text_rule_2").performTextReplacement("حجم خط المتن 14 نقطة بعد التعديل")
-        composeRule.onNodeWithTag("save_edit_rule_btn_rule_2").performClick()
+        composeRule.onNodeWithTag("edit_rule_btn_rule_2").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("edit_rule_text_rule_2").performScrollTo().performTextReplacement("حجم خط المتن 14 نقطة بعد التعديل")
+        composeRule.onNodeWithTag("save_edit_rule_btn_rule_2").performScrollTo().performClick()
+        composeRule.waitForIdle()
         assertEquals("حجم خط المتن 14 نقطة بعد التعديل", editedTextCaptured)
 
         // Reject rule_2
-        composeRule.onNodeWithTag("reject_rule_btn_rule_2").performClick()
+        composeRule.onNodeWithTag("reject_rule_btn_rule_2").performScrollTo().performClick()
         assertEquals(listOf("rule_2"), rejectedIds)
     }
 

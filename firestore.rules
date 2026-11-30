@@ -124,6 +124,33 @@ service cloud.firestore {
              data.wordCount is int && data.wordCount >= 0 && data.wordCount <= 500000 &&
              validOptString(data, 'outlineNodeId', 128) &&
              validOptString(data, 'lastChangeReason', 400) &&
+             (!('footnoteAnchors' in data) || (data.footnoteAnchors is list && data.footnoteAnchors.size() <= 500)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidFootnoteAnchorPosition(pos) {
+      return pos is map &&
+             pos.keys().hasAll(['paragraphIndex', 'charOffset', 'orderIndex']) &&
+             pos.keys().hasOnly(['paragraphIndex', 'charOffset', 'orderIndex']) &&
+             pos.paragraphIndex is int && pos.paragraphIndex >= 0 && pos.paragraphIndex <= 100000 &&
+             pos.charOffset is int && pos.charOffset >= 0 && pos.charOffset <= 500000 &&
+             pos.orderIndex is int && pos.orderIndex >= 0 && pos.orderIndex <= 10000;
+    }
+
+    function isValidFootnoteRecord(data, userId, projectId, footnoteId) {
+      return data.userId == userId &&
+             data.projectId == projectId &&
+             data.footnoteId == footnoteId &&
+             data.sectionId is string && data.sectionId.size() >= 1 && data.sectionId.size() <= 128 &&
+             isValidFootnoteAnchorPosition(data.anchorPosition) &&
+             data.renumberVersion is int && data.renumberVersion >= 1 && data.renumberVersion <= 1000000 &&
+             data.footnoteText is string && data.footnoteText.size() <= 4000 &&
+             (!('sourceId' in data) || (data.sourceId is string && data.sourceId.size() >= 1 && data.sourceId.size() <= 128)) &&
+             (!('citedPage' in data) || (data.citedPage is int && data.citedPage >= 1 && data.citedPage <= 50000)) &&
+             (!('citationFormat' in data) || (data.citationFormat is string && data.citationFormat.size() <= 80)) &&
+             (!('manualSourceEntry' in data) || (data.manualSourceEntry is string && data.manualSourceEntry.size() <= 500)) &&
+             data.isManualUnverified is bool &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -160,6 +187,77 @@ service cloud.firestore {
              validOptString(data, 'urlOrIdentifier', 500) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSourceCollections(list) {
+      return list is list && list.size() <= 10;
+    }
+
+    function isValidSourceTags(list) {
+      return list is list && list.size() <= 15;
+    }
+
+    function isValidFieldOrigins(origins) {
+      return origins is map &&
+             origins.size() <= 11 &&
+             origins.keys().hasOnly([
+               'title', 'author', 'publisher', 'publicationPlace', 'publicationYear',
+               'edition', 'volume', 'pageCount', 'sourceType', 'language', 'subject'
+             ]);
+    }
+
+    function isValidSourceRecord(data, userId, projectId, sourceId) {
+      return data.userId == userId &&
+             data.projectId == projectId &&
+             data.sourceId == sourceId &&
+             data.discoveryMethod in ['UPLOADED_FILE', 'MANUAL_ENTRY'] &&
+             data.sourceRole in ['GENERAL_REFERENCE', 'PREVIOUS_STUDY', 'THEORETICAL_FRAMEWORK', 'PRIMARY_SOURCE'] &&
+             data.author is string && data.author.size() <= 200 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 300 &&
+             (!('publisher' in data) || (data.publisher is string && data.publisher.size() <= 200)) &&
+             (!('publicationPlace' in data) || (data.publicationPlace is string && data.publicationPlace.size() <= 120)) &&
+             (!('publicationYear' in data) || (data.publicationYear is string && data.publicationYear.size() <= 40)) &&
+             (!('edition' in data) || (data.edition is string && data.edition.size() <= 80)) &&
+             (!('volume' in data) || (data.volume is string && data.volume.size() <= 80)) &&
+             data.pageCount is int && data.pageCount >= 0 && data.pageCount <= 20000 &&
+             data.sourceType in [
+               'LEGISLATION', 'JUDICIAL_DECISION', 'LEGAL_BOOK', 'ISLAMIC_HERITAGE',
+               'FIQH_USUL', 'HADITH_TAFSIR', 'THESIS', 'ARTICLE', 'LECTURE', 'OTHER'
+             ] &&
+             data.language is string && data.language.size() >= 1 && data.language.size() <= 80 &&
+             (!('subject' in data) || (data.subject is string && data.subject.size() <= 200)) &&
+             data.verificationStatus in ['verified', 'partially_verified', 'unverified'] &&
+             (!('originalFilePath' in data) || (data.originalFilePath is string && data.originalFilePath.size() <= 500)) &&
+             (!('originalFileName' in data) || (data.originalFileName is string && data.originalFileName.size() <= 260)) &&
+             (!('mimeType' in data) || (data.mimeType is string && data.mimeType.size() <= 150)) &&
+             (!('fileHash' in data) || (data.fileHash is string && data.fileHash.size() <= 128)) &&
+             (!('sourceUrl' in data) || (data.sourceUrl is string && data.sourceUrl.size() <= 500)) &&
+             (!('manualExcerpt' in data) || (data.manualExcerpt is string && data.manualExcerpt.size() <= 8000)) &&
+             (!('manualExcerptPage' in data) || (data.manualExcerptPage is int && data.manualExcerptPage >= 1 && data.manualExcerptPage <= 20000)) &&
+             data.extractionStatus in [
+               'not_applicable', 'queued', 'extracting', 'extracted',
+               'needs_verification', 'partial', 'failed'
+             ] &&
+             (!('extractionMessage' in data) || (data.extractionMessage is string && data.extractionMessage.size() <= 1000)) &&
+             data.hasOcrPages is bool &&
+             isValidSourceCollections(data.collections) &&
+             isValidSourceTags(data.tags) &&
+             (!('readingNotes' in data) || (data.readingNotes is string && data.readingNotes.size() <= 8000)) &&
+             isValidFieldOrigins(data.fieldOrigins) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSourcePage(data, userId, projectId, sourceId, pageDocId) {
+      return data.userId is string && data.userId == userId &&
+             data.projectId is string && data.projectId == projectId &&
+             data.sourceId is string && data.sourceId == sourceId &&
+             data.pageNumber is int && data.pageNumber >= 1 && data.pageNumber <= 10000 &&
+             string(data.pageNumber) == pageDocId &&
+             data.text is string && data.text.size() <= 100000 &&
+             data.isOcr is bool &&
+             data.extractionMethod is string && data.extractionMethod.size() >= 1 && data.extractionMethod.size() <= 120 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
     function isValidSupervisorNote(data, userId, projectId) {
@@ -250,6 +348,10 @@ service cloud.firestore {
 
     function guideExists(userId, projectId, guideId) {
       return exists(/databases/$(database)/documents/users/$(userId)/projects/$(projectId)/university_guides/$(guideId));
+    }
+
+    function sourceExists(userId, projectId, sourceId) {
+      return exists(/databases/$(database)/documents/users/$(userId)/projects/$(projectId)/sources/$(sourceId));
     }
 
     // 1. Researcher Profile (Private single-researcher scope)
@@ -368,7 +470,8 @@ service cloud.firestore {
                            ]) &&
                            incoming().keys().hasOnly([
                              'userId', 'projectId', 'outlineNodeId', 'title', 'content',
-                             'wordCount', 'lastChangeReason', 'createdAt', 'updatedAt'
+                             'wordCount', 'lastChangeReason', 'footnoteAnchors',
+                             'createdAt', 'updatedAt'
                            ]) &&
                            projectExists(userId, projectId);
 
@@ -381,10 +484,61 @@ service cloud.firestore {
                            incoming().createdAt == existing().createdAt &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'outlineNodeId', 'title', 'content', 'wordCount',
-                             'lastChangeReason', 'updatedAt'
+                             'lastChangeReason', 'footnoteAnchors', 'updatedAt'
                            ]);
 
           allow delete: if isOwner(userId) && isValidId(sectionId);
+        }
+
+        // 4B. Structured Footnotes (Prompt 3)
+        match /footnotes/{footnoteId} {
+          allow get: if isOwner(userId) && isValidId(footnoteId);
+          allow list: if isOwner(userId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(footnoteId) &&
+                           projectExists(userId, projectId) &&
+                           incoming().keys().hasAll([
+                             'userId', 'projectId', 'footnoteId', 'sectionId',
+                             'anchorPosition', 'renumberVersion', 'footnoteText',
+                             'isManualUnverified', 'createdAt', 'updatedAt'
+                           ]) &&
+                           incoming().keys().hasOnly([
+                             'userId', 'projectId', 'footnoteId', 'sectionId',
+                             'anchorPosition', 'renumberVersion', 'footnoteText',
+                             'sourceId', 'citedPage', 'citationFormat',
+                             'manualSourceEntry', 'isManualUnverified',
+                             'createdAt', 'updatedAt'
+                           ]) &&
+                           incoming().renumberVersion == 1 &&
+                           isValidFootnoteRecord(incoming(), userId, projectId, footnoteId);
+
+          allow update: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(footnoteId) &&
+                           incoming().userId == existing().userId &&
+                           incoming().projectId == existing().projectId &&
+                           incoming().footnoteId == existing().footnoteId &&
+                           incoming().sectionId == existing().sectionId &&
+                           incoming().createdAt == existing().createdAt &&
+                           (
+                             (
+                               incoming().anchorPosition == existing().anchorPosition &&
+                               incoming().renumberVersion == existing().renumberVersion
+                             ) ||
+                             (
+                               incoming().renumberVersion == existing().renumberVersion + 1
+                             )
+                           ) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'footnoteText', 'sourceId', 'citedPage', 'citationFormat',
+                             'manualSourceEntry', 'isManualUnverified',
+                             'anchorPosition', 'renumberVersion', 'updatedAt'
+                           ]) &&
+                           isValidFootnoteRecord(incoming(), userId, projectId, footnoteId);
+
+          allow delete: if isOwner(userId) && isValidId(footnoteId);
         }
 
         // 5. Immutable Revision Entries
@@ -412,7 +566,7 @@ service cloud.firestore {
           allow delete: if isOwner(userId) && isValidId(revisionId);
         }
 
-        // 6. Research Sources
+        // 6. Research Sources & Nested Extracted Pages
         match /sources/{sourceId} {
           allow get: if isOwner(userId) && isValidId(sourceId);
           allow list: if isOwner(userId);
@@ -420,36 +574,104 @@ service cloud.firestore {
           allow create: if isOwner(userId) &&
                            isValidId(projectId) &&
                            isValidId(sourceId) &&
-                           isValidResearchSource(incoming(), userId, projectId) &&
-                           incoming().keys().hasAll([
-                             'userId', 'projectId', 'sourceType', 'title', 'author',
-                             'verifiedByResearcher', 'createdAt', 'updatedAt'
-                           ]) &&
-                           incoming().keys().hasOnly([
-                             'userId', 'projectId', 'sourceType', 'title', 'author',
-                             'publisher', 'edition', 'year', 'volumeOrPart', 'pageRange',
-                             'legalStatus', 'madhhabOrJurisdiction', 'readingSummary',
-                             'literalQuote', 'researcherComment', 'urlOrIdentifier',
-                             'verifiedByResearcher', 'createdAt', 'updatedAt'
-                           ]) &&
-                           projectExists(userId, projectId);
+                           projectExists(userId, projectId) &&
+                           (
+                             (
+                               ('discoveryMethod' in incoming()) &&
+                               isValidSourceRecord(incoming(), userId, projectId, sourceId) &&
+                               incoming().keys().hasAll([
+                                 'userId', 'projectId', 'sourceId', 'discoveryMethod', 'sourceRole',
+                                 'author', 'title', 'pageCount', 'sourceType', 'language',
+                                 'verificationStatus', 'extractionStatus', 'hasOcrPages',
+                                 'collections', 'tags', 'fieldOrigins', 'createdAt', 'updatedAt'
+                               ]) &&
+                               incoming().keys().hasOnly([
+                                 'userId', 'projectId', 'sourceId', 'discoveryMethod', 'sourceRole',
+                                 'author', 'title', 'publisher', 'publicationPlace', 'publicationYear',
+                                 'edition', 'volume', 'pageCount', 'sourceType', 'language', 'subject',
+                                 'verificationStatus', 'originalFilePath', 'originalFileName',
+                                 'mimeType', 'fileHash', 'sourceUrl', 'manualExcerpt',
+                                 'manualExcerptPage', 'extractionStatus', 'extractionMessage',
+                                 'hasOcrPages', 'collections', 'tags', 'readingNotes',
+                                 'fieldOrigins', 'createdAt', 'updatedAt'
+                               ])
+                             ) ||
+                             (
+                               !('discoveryMethod' in incoming()) &&
+                               isValidResearchSource(incoming(), userId, projectId) &&
+                               incoming().keys().hasAll([
+                                 'userId', 'projectId', 'sourceType', 'title', 'author',
+                                 'verifiedByResearcher', 'createdAt', 'updatedAt'
+                               ]) &&
+                               incoming().keys().hasOnly([
+                                 'userId', 'projectId', 'sourceType', 'title', 'author',
+                                 'publisher', 'edition', 'year', 'volumeOrPart', 'pageRange',
+                                 'legalStatus', 'madhhabOrJurisdiction', 'readingSummary',
+                                 'literalQuote', 'researcherComment', 'urlOrIdentifier',
+                                 'verifiedByResearcher', 'createdAt', 'updatedAt'
+                               ])
+                             )
+                           );
 
           allow update: if isOwner(userId) &&
                            isValidId(projectId) &&
                            isValidId(sourceId) &&
-                           isValidResearchSource(incoming(), userId, projectId) &&
                            incoming().userId == existing().userId &&
                            incoming().projectId == existing().projectId &&
                            incoming().createdAt == existing().createdAt &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'sourceType', 'title', 'author', 'publisher', 'edition',
-                             'year', 'volumeOrPart', 'pageRange', 'legalStatus',
-                             'madhhabOrJurisdiction', 'readingSummary', 'literalQuote',
-                             'researcherComment', 'urlOrIdentifier', 'verifiedByResearcher',
-                             'updatedAt'
-                           ]);
+                           (
+                             (
+                               ('discoveryMethod' in existing()) &&
+                               incoming().sourceId == existing().sourceId &&
+                               incoming().discoveryMethod == existing().discoveryMethod &&
+                               incoming().diff(existing()).affectedKeys().hasOnly([
+                                 'sourceRole', 'author', 'title', 'publisher', 'publicationPlace',
+                                 'publicationYear', 'edition', 'volume', 'pageCount', 'sourceType',
+                                 'language', 'subject', 'verificationStatus', 'originalFilePath',
+                                 'originalFileName', 'mimeType', 'fileHash', 'sourceUrl',
+                                 'manualExcerpt', 'manualExcerptPage', 'extractionStatus',
+                                 'extractionMessage', 'hasOcrPages', 'collections', 'tags',
+                                 'readingNotes', 'fieldOrigins', 'updatedAt'
+                               ]) &&
+                               isValidSourceRecord(incoming(), userId, projectId, sourceId)
+                             ) ||
+                             (
+                               !('discoveryMethod' in existing()) &&
+                               isValidResearchSource(incoming(), userId, projectId) &&
+                               incoming().diff(existing()).affectedKeys().hasOnly([
+                                 'sourceType', 'title', 'author', 'publisher', 'edition',
+                                 'year', 'volumeOrPart', 'pageRange', 'legalStatus',
+                                 'madhhabOrJurisdiction', 'readingSummary', 'literalQuote',
+                                 'researcherComment', 'urlOrIdentifier', 'verifiedByResearcher',
+                                 'updatedAt'
+                               ])
+                             )
+                           );
 
           allow delete: if isOwner(userId) && isValidId(sourceId);
+
+          match /pages/{pageNumber} {
+            allow get: if isOwner(userId) && isValidId(pageNumber);
+            allow list: if isOwner(userId);
+
+            allow create: if isOwner(userId) &&
+                             isValidId(projectId) &&
+                             isValidId(sourceId) &&
+                             isValidId(pageNumber) &&
+                             sourceExists(userId, projectId, sourceId) &&
+                             isValidSourcePage(incoming(), userId, projectId, sourceId, pageNumber) &&
+                             incoming().keys().hasAll([
+                               'userId', 'projectId', 'sourceId', 'pageNumber',
+                               'text', 'isOcr', 'extractionMethod', 'createdAt'
+                             ]) &&
+                             incoming().keys().hasOnly([
+                               'userId', 'projectId', 'sourceId', 'pageNumber',
+                               'text', 'isOcr', 'extractionMethod', 'createdAt'
+                             ]);
+
+            allow update: if false;
+            allow delete: if isOwner(userId) && isValidId(pageNumber);
+          }
         }
 
         // 7. Supervisor Notes (Researcher-entered only)

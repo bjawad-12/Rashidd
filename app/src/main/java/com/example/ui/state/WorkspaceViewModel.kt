@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.ai.ExtractedSourceMetadata
 import com.example.data.ai.ParagraphSuggestionResult
 import com.example.data.ai.ProblematicReviewResult
 import com.example.data.ai.RasheedAiException
@@ -13,14 +14,31 @@ import com.example.data.guides.GuideDocumentProcessor
 import com.example.data.guides.LocalGuideStorage
 import com.example.data.guides.StoredGuideFile
 import com.example.data.repository.ResearchRepository
+import com.example.data.sources.LocalSourceStorage
+import com.example.data.sources.SourceDocumentProcessor
+import com.example.data.sources.SourceTextExtractionOutcome
+import com.example.data.sources.StoredSourceFile
 import com.example.domain.model.AiAssistanceMode
 import com.example.domain.model.AiDecision
 import com.example.domain.model.AiInterventionLog
+import com.example.domain.model.BibliographicFieldKeys
+import com.example.domain.model.BibliographyGenerator
+import com.example.domain.model.BibliographyResult
+import com.example.domain.model.CitationInspectionIssue
+import com.example.domain.model.CitationInspector
+import com.example.domain.model.CitationStyle
 import com.example.domain.model.ClarityLevel
+import com.example.domain.model.DiscoveryMethod
 import com.example.domain.model.DocumentSection
+import com.example.domain.model.DuplicateCheckResult
 import com.example.domain.model.ExtractedGuidePage
 import com.example.domain.model.ExtractedGuideRule
 import com.example.domain.model.ExtractedRuleCategory
+import com.example.domain.model.ExtractedSourcePage
+import com.example.domain.model.FieldOrigin
+import com.example.domain.model.FootnoteAnchorEngine
+import com.example.domain.model.FootnoteAnchorPosition
+import com.example.domain.model.FootnoteRecord
 import com.example.domain.model.GuideConflictDetector
 import com.example.domain.model.GuideExtractionStatus
 import com.example.domain.model.GuideRuleCategory
@@ -35,23 +53,43 @@ import com.example.domain.model.RevisionActionType
 import com.example.domain.model.RevisionEntry
 import com.example.domain.model.RuleApprovalStatus
 import com.example.domain.model.RuleConflict
+import com.example.domain.model.SourceCategory
+import com.example.domain.model.SourceDuplicateDetector
+import com.example.domain.model.SourceExtractionStatus
+import com.example.domain.model.SourcePage
+import com.example.domain.model.SourceRecord
+import com.example.domain.model.SourceRole
 import com.example.domain.model.SourceType
+import com.example.domain.model.SourceVerificationStatus
 import com.example.domain.model.SupervisorNote
 import com.example.domain.model.SupervisorNoteStatus
 import com.example.domain.model.SupervisorNoteType
 import com.example.domain.model.UniversityGuideDocument
 import com.example.domain.model.UniversityGuideRule
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
+
+data class PendingUploadedSourceDraft(
+    val storedFile: StoredSourceFile,
+    val extractionOutcome: SourceTextExtractionOutcome?,
+    val extractionErrorMessage: String?,
+    val suggestedMetadata: ExtractedSourceMetadata,
+    val draftRecord: SourceRecord,
+    val extractedPages: List<ExtractedSourcePage>,
+    val extractionMethodLabel: String
+)
 
 class WorkspaceViewModel(
     private val repository: ResearchRepository,
@@ -60,7 +98,9 @@ class WorkspaceViewModel(
     private val projectId: String,
     private val savedStateHandle: SavedStateHandle? = null,
     private val localGuideStorage: LocalGuideStorage? = null,
-    private val guideDocumentProcessor: GuideDocumentProcessor? = null
+    private val guideDocumentProcessor: GuideDocumentProcessor? = null,
+    private val localSourceStorage: LocalSourceStorage? = null,
+    private val sourceDocumentProcessor: SourceDocumentProcessor? = null
 ) : ViewModel() {
 
     val projectState: StateFlow<UiState<ResearchProject?>> =
@@ -79,9 +119,51 @@ class WorkspaceViewModel(
         repository.observeRevisions(currentUserId, projectId)
             .asUiStateFlow(viewModelScope, TAG, "تعذر تحميل سجل الإصدارات.")
 
-    val sourcesState: StateFlow<UiState<List<ResearchSource>>> =
+    private val legacySourcesState: StateFlow<UiState<List<ResearchSource>>> =
         repository.observeSources(currentUserId, projectId)
             .asUiStateFlow(viewModelScope, TAG, "تعذر تحميل المصادر والمراجع.")
+
+    val sourceRecordsState: StateFlow<UiState<List<SourceRecord>>> =
+        repository.observeSourceRecords(currentUserId, projectId)
+            .asUiStateFlow(viewModelScope, TAG, "تعذر تحميل مكتبة المصادر والمراجع.")
+
+    val sourcesState: StateFlow<UiState<List<ResearchSource>>> =
+        combine(legacySourcesState, sourceRecordsState) { legacyState, recordsState ->
+            when {
+                recordsState is UiState.Success -> {
+                    val mapped = recordsState.data.map { it.toLegacyResearchSource() }
+                    val legacyOnly = (legacyState as? UiState.Success)?.data.orEmpty()
+                        .filter { legacy -> recordsState.data.none { it.resolvedSourceId() == legacy.id } }
+                    UiState.Success(mapped + legacyOnly)
+                }
+                legacyState is UiState.Success -> legacyState
+                recordsState is UiState.Error -> recordsState
+                legacyState is UiState.Error -> legacyState
+                else -> UiState.Loading
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UiState.Loading)
+
+    private val _selectedSourceIdForViewer = MutableStateFlow<String?>(null)
+    val selectedSourceIdForViewer: StateFlow<String?> = _selectedSourceIdForViewer.asStateFlow()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val selectedSourcePagesState: StateFlow<UiState<List<SourcePage>>> =
+        _selectedSourceIdForViewer
+            .flatMapLatest { sourceId ->
+                if (sourceId.isNullOrBlank()) {
+                    flowOf(UiState.Success(emptyList()))
+                } else {
+                    repository.observeSourcePages(currentUserId, projectId, sourceId)
+                        .asUiStateFlow(viewModelScope, TAG, "تعذر تحميل صفحات المصدر.")
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UiState.Success(emptyList()))
+
+    private val _isProcessingSourceFile = MutableStateFlow(false)
+    val isProcessingSourceFile: StateFlow<Boolean> = _isProcessingSourceFile.asStateFlow()
+
+    private val _pendingUploadedSourceDraft = MutableStateFlow<PendingUploadedSourceDraft?>(null)
+    val pendingUploadedSourceDraft: StateFlow<PendingUploadedSourceDraft?> = _pendingUploadedSourceDraft.asStateFlow()
 
     val supervisorNotesState: StateFlow<UiState<List<SupervisorNote>>> =
         repository.observeSupervisorNotes(currentUserId, projectId)
@@ -134,6 +216,59 @@ class WorkspaceViewModel(
     val aiLogsState: StateFlow<UiState<List<AiInterventionLog>>> =
         repository.observeAiLogs(currentUserId, projectId)
             .asUiStateFlow(viewModelScope, TAG, "تعذر تحميل سجل تدخل الذكاء الاصطناعي.")
+
+    val footnotesState: StateFlow<UiState<List<FootnoteRecord>>> =
+        repository.observeFootnotes(currentUserId, projectId)
+            .asUiStateFlow(viewModelScope, TAG, "تعذر تحميل الهوامش العلمية.")
+
+    private val _selectedCitationStyle = MutableStateFlow(CitationStyle.FOOTNOTE_CLASSIC)
+    val selectedCitationStyle: StateFlow<CitationStyle> = _selectedCitationStyle.asStateFlow()
+
+    val derivedBibliography: StateFlow<BibliographyResult> =
+        combine(
+            footnotesState,
+            sourceRecordsState,
+            _selectedCitationStyle
+        ) { footnotesUi, sourcesUi, style ->
+            val footnotes = (footnotesUi as? UiState.Success)?.data.orEmpty()
+            val sources = (sourcesUi as? UiState.Success)?.data.orEmpty()
+            BibliographyGenerator.generateBibliography(
+                footnotes = footnotes,
+                librarySources = sources,
+                style = style
+            )
+        }.stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            BibliographyResult(emptyList(), CitationStyle.FOOTNOTE_CLASSIC)
+        )
+
+    val citationInspectionIssues: StateFlow<List<CitationInspectionIssue>> =
+        combine(
+            sectionsState,
+            footnotesState,
+            sourceRecordsState,
+            derivedBibliography
+        ) { sectionsUi, footnotesUi, sourcesUi, bib ->
+            val sections = (sectionsUi as? UiState.Success)?.data.orEmpty()
+            val footnotes = (footnotesUi as? UiState.Success)?.data.orEmpty()
+            val sources = (sourcesUi as? UiState.Success)?.data.orEmpty()
+            CitationInspector.inspect(
+                sections = sections,
+                footnotes = footnotes,
+                librarySources = sources,
+                bibliography = bib
+            )
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activeGuideCitationRules: StateFlow<List<UniversityGuideRule>> =
+        guideRulesState.map { state ->
+            val rules = (state as? UiState.Success)?.data.orEmpty()
+            rules.filter {
+                it.confirmedByResearcher &&
+                    it.categoryEnum().name in listOf("CITATIONS", "BIBLIOGRAPHY")
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _selectedSectionId = MutableStateFlow<String?>(null)
     val selectedSectionId: StateFlow<String?> = _selectedSectionId.asStateFlow()
@@ -339,6 +474,7 @@ class WorkspaceViewModel(
                 changeReason = changeReason
             ).onSuccess {
                 clearSectionDraftIfMatches(section.id, newContent)
+                syncSectionFootnotesAfterContentChange(section.id, newContent)
                 _message.value = "تم حفظ المتن وتسجيل نسخة جديدة في سجل الإصدارات."
             }.onFailure {
                 _error.value = it.localizedMessage ?: "تعذر حفظ المتن."
@@ -350,20 +486,189 @@ class WorkspaceViewModel(
     fun restoreRevision(section: DocumentSection, revision: RevisionEntry) {
         viewModelScope.launch {
             _isBusy.value = true
+            val restoredText = revision.previousContent.ifBlank { revision.newContent }
             repository.saveSectionWithRevision(
                 userId = currentUserId,
                 projectId = projectId,
                 section = section,
-                newContent = revision.previousContent.ifBlank { revision.newContent },
+                newContent = restoredText,
                 actionType = RevisionActionType.RESTORE,
                 changeReason = "استعادة نسخة سابقة (${revision.changeReason})"
             ).onSuccess {
                 clearSectionDraftIfMatches(section.id)
+                syncSectionFootnotesAfterContentChange(section.id, restoredText)
                 _message.value = "تمت استعادة النسخة السابقة وحفظها في السجل."
             }.onFailure {
                 _error.value = it.localizedMessage ?: "تعذر استعادة النسخة."
             }
             _isBusy.value = false
+        }
+    }
+
+    // --- Structured Footnotes & Citations (Prompt 3) ---
+
+    fun setCitationStyle(style: CitationStyle) {
+        _selectedCitationStyle.value = style
+    }
+
+    fun insertFootnoteAtCursor(
+        section: DocumentSection,
+        currentDraft: String,
+        cursorOffset: Int,
+        footnoteText: String,
+        sourceId: String? = null,
+        citedPage: Long? = null,
+        manualSourceEntry: String? = null,
+        isManualUnverified: Boolean = false,
+        onInserted: (newText: String, newCursor: Int, footnoteId: String) -> Unit = { _, _, _ -> }
+    ) {
+        val cleanSourceId = sourceId?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanManual = manualSourceEntry?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanNote = footnoteText.trim()
+        if (cleanSourceId == null && cleanManual == null && cleanNote.isEmpty()) {
+            _error.value = "يرجى كتابة نص الهامش أو ربطه بمصدر."
+            return
+        }
+
+        val footnoteId = "fn_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+        val (updatedText, newCursor) = FootnoteAnchorEngine.insertMarkerAt(
+            content = currentDraft,
+            cursorOffset = cursorOffset,
+            footnoteId = footnoteId
+        )
+        val anchors = FootnoteAnchorEngine.parseAnchors(updatedText)
+        val insertedAnchor = anchors.firstOrNull { it.footnoteId == footnoteId }
+        val anchorPosition = FootnoteAnchorPosition(
+            paragraphIndex = insertedAnchor?.paragraphIndex ?: 0L,
+            charOffset = insertedAnchor?.charOffset ?: cursorOffset.toLong().coerceAtLeast(0L),
+            orderIndex = insertedAnchor?.orderIndex ?: 0L
+        )
+
+        updateSectionDraft(section.id, updatedText)
+        onInserted(updatedText, newCursor, footnoteId)
+
+        val record = FootnoteRecord(
+            id = footnoteId,
+            footnoteId = footnoteId,
+            userId = currentUserId,
+            projectId = projectId,
+            sectionId = section.id,
+            anchorPosition = anchorPosition,
+            renumberVersion = 1L,
+            footnoteText = cleanNote,
+            sourceId = cleanSourceId,
+            citedPage = citedPage?.takeIf { it > 0L },
+            citationFormat = _selectedCitationStyle.value.name,
+            manualSourceEntry = cleanManual,
+            isManualUnverified = isManualUnverified && cleanSourceId == null
+        )
+
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.createFootnote(currentUserId, projectId, record)
+                .onSuccess {
+                    syncSectionFootnotesAfterContentChange(section.id, updatedText)
+                    _message.value = "تم إدراج الهامش المرقّم عند موضع المؤشر."
+                }
+                .onFailure {
+                    _error.value = it.localizedMessage ?: "تعذر حفظ سجل الهامش."
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun updateFootnote(
+        footnote: FootnoteRecord,
+        footnoteText: String,
+        sourceId: String?,
+        citedPage: Long?,
+        citationFormat: String?,
+        manualSourceEntry: String?,
+        isManualUnverified: Boolean
+    ) {
+        val cleanSourceId = sourceId?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanManual = manualSourceEntry?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanNote = footnoteText.trim()
+        if (cleanSourceId == null && cleanManual == null && cleanNote.isEmpty()) {
+            _error.value = "لا يمكن حفظ هامش فارغ دون نص أو مصدر."
+            return
+        }
+
+        val updated = footnote.copy(
+            footnoteText = cleanNote,
+            sourceId = cleanSourceId,
+            citedPage = citedPage?.takeIf { it > 0L },
+            citationFormat = citationFormat?.takeIf { it.isNotBlank() } ?: footnote.citationFormat,
+            manualSourceEntry = cleanManual,
+            isManualUnverified = isManualUnverified && cleanSourceId == null
+        )
+
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.updateFootnoteContent(currentUserId, projectId, updated)
+                .onSuccess { _message.value = "تم تحديث سجل الهامش." }
+                .onFailure { _error.value = it.localizedMessage ?: "تعذر تحديث الهامش." }
+            _isBusy.value = false
+        }
+    }
+
+    fun deleteFootnoteFromSection(
+        section: DocumentSection,
+        currentDraft: String,
+        footnoteId: String,
+        onTextUpdated: (String) -> Unit = {}
+    ) {
+        val updatedText = FootnoteAnchorEngine.removeMarker(currentDraft, footnoteId)
+        updateSectionDraft(section.id, updatedText)
+        onTextUpdated(updatedText)
+
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.deleteFootnote(currentUserId, projectId, footnoteId)
+                .onSuccess {
+                    syncSectionFootnotesAfterContentChange(section.id, updatedText)
+                    _message.value = "تم حذف الهامش وإعادة ترقيم الحواشي المتبقية آلياً."
+                }
+                .onFailure {
+                    _error.value = it.localizedMessage ?: "تعذر حذف الهامش."
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun moveParagraphAndRenumber(
+        section: DocumentSection,
+        currentDraft: String,
+        fromParagraphIndex: Int,
+        toParagraphIndex: Int,
+        onTextUpdated: (String) -> Unit = {}
+    ) {
+        val movedText = FootnoteAnchorEngine.moveParagraph(
+            content = currentDraft,
+            fromParagraphIndex = fromParagraphIndex,
+            toParagraphIndex = toParagraphIndex
+        )
+        if (movedText == currentDraft) return
+        updateSectionDraft(section.id, movedText)
+        onTextUpdated(movedText)
+        viewModelScope.launch {
+            syncSectionFootnotesAfterContentChange(section.id, movedText)
+            _message.value = "تم تحريك الفقرة وإعادة ترقيم الهوامش وفق موضعها الجديد."
+        }
+    }
+
+    private suspend fun syncSectionFootnotesAfterContentChange(sectionId: String, content: String) {
+        val currentNotes = (footnotesState.value as? UiState.Success)?.data.orEmpty()
+        val renumbered = FootnoteAnchorEngine.computeRenumberedFootnotes(
+            sectionId = sectionId,
+            content = content,
+            existingFootnotes = currentNotes
+        )
+        if (renumbered.isNotEmpty()) {
+            repository.renumberFootnotesBatch(currentUserId, projectId, renumbered)
+                .onFailure { err ->
+                    _error.value = err.localizedMessage ?: "تعذر تحديث مواضع ترقيم الهوامش."
+                }
         }
     }
 
@@ -408,6 +713,303 @@ class WorkspaceViewModel(
             repository.addSource(currentUserId, projectId, source)
                 .onSuccess { _message.value = "تمت إضافة المصدر وبطاقة القراءة العلمية." }
                 .onFailure { _error.value = it.localizedMessage ?: "تعذر حفظ المصدر." }
+            _isBusy.value = false
+        }
+    }
+
+    fun openSourceViewer(sourceId: String?) {
+        _selectedSourceIdForViewer.value = sourceId
+    }
+
+    fun prepareUploadedSource(
+        project: ResearchProject,
+        contentResolver: ContentResolver,
+        uri: Uri
+    ) {
+        val storage = localSourceStorage
+        val processor = sourceDocumentProcessor
+        if (storage == null || processor == null) {
+            _error.value = "خدمة معالجة ملفات المصادر غير مهيأة."
+            return
+        }
+
+        viewModelScope.launch {
+            _isProcessingSourceFile.value = true
+            var stagedSourceId: String? = null
+            try {
+                // Remove any previous abandoned staged draft first
+                _pendingUploadedSourceDraft.value?.storedFile?.sourceId?.let { prevId ->
+                    withContext(Dispatchers.IO) { storage.deleteSourceDirectory(prevId) }
+                    _pendingUploadedSourceDraft.value = null
+                }
+
+                val sourceId = UUID.randomUUID().toString()
+                stagedSourceId = sourceId
+                val stored = withContext(Dispatchers.IO) {
+                    storage.saveFromUri(contentResolver, uri, sourceId)
+                }
+
+                val extractResult = processor.extractText(stored)
+                val outcome = extractResult.getOrNull()
+                val extractErr = extractResult.exceptionOrNull()?.let { err ->
+                    (err as? RasheedAiException)?.userMessage
+                        ?: err.localizedMessage
+                        ?: "تعذّر استخراج النص من الملف؛ يمكنك إكمال البيانات الببليوغرافية وحفظ الملف."
+                }
+
+                val previewText = outcome?.firstPagesPreview().orEmpty()
+                val aiMetadata = if (previewText.isNotBlank()) {
+                    aiService.extractSourceMetadata(project, stored.originalFileName, previewText)
+                        .getOrElse { ExtractedSourceMetadata() }
+                } else {
+                    ExtractedSourceMetadata()
+                }
+
+                val origins = mutableMapOf<String, String>()
+                fun markIfPresent(key: String, value: String?) {
+                    if (!value.isNullOrBlank()) {
+                        origins[key] = FieldOrigin.AUTO_EXTRACTED.name
+                    }
+                }
+                markIfPresent(BibliographicFieldKeys.TITLE, aiMetadata.title)
+                markIfPresent(BibliographicFieldKeys.AUTHOR, aiMetadata.author)
+                markIfPresent(BibliographicFieldKeys.PUBLISHER, aiMetadata.publisher)
+                markIfPresent(BibliographicFieldKeys.PUBLICATION_PLACE, aiMetadata.publicationPlace)
+                markIfPresent(BibliographicFieldKeys.PUBLICATION_YEAR, aiMetadata.publicationYear)
+                markIfPresent(BibliographicFieldKeys.EDITION, aiMetadata.edition)
+                markIfPresent(BibliographicFieldKeys.VOLUME, aiMetadata.volume)
+                if (aiMetadata.sourceCategory != null) {
+                    origins[BibliographicFieldKeys.SOURCE_TYPE] = FieldOrigin.AUTO_EXTRACTED.name
+                }
+                markIfPresent(BibliographicFieldKeys.LANGUAGE, aiMetadata.language)
+                markIfPresent(BibliographicFieldKeys.SUBJECT, aiMetadata.subject)
+                if ((outcome?.pageCount ?: 0) > 0) {
+                    origins[BibliographicFieldKeys.PAGE_COUNT] = FieldOrigin.AUTO_EXTRACTED.name
+                }
+
+                val extractionStatus = when {
+                    outcome == null -> SourceExtractionStatus.FAILED
+                    outcome.hasOcrPages -> SourceExtractionStatus.NEEDS_VERIFICATION
+                    outcome.partial -> SourceExtractionStatus.PARTIAL
+                    else -> SourceExtractionStatus.EXTRACTED
+                }
+
+                val defaultTitle = aiMetadata.title?.takeIf { it.isNotBlank() }
+                    ?: stored.originalFileName.substringBeforeLast('.').ifBlank { stored.originalFileName }
+
+                val draftRecord = SourceRecord(
+                    id = sourceId,
+                    sourceId = sourceId,
+                    userId = currentUserId,
+                    projectId = projectId,
+                    discoveryMethod = DiscoveryMethod.UPLOADED_FILE.name,
+                    sourceRole = SourceRole.GENERAL_REFERENCE.name,
+                    author = aiMetadata.author.orEmpty(),
+                    title = defaultTitle,
+                    publisher = aiMetadata.publisher,
+                    publicationPlace = aiMetadata.publicationPlace,
+                    publicationYear = aiMetadata.publicationYear,
+                    edition = aiMetadata.edition,
+                    volume = aiMetadata.volume,
+                    pageCount = (outcome?.pageCount ?: 0).toLong(),
+                    sourceType = (aiMetadata.sourceCategory ?: SourceCategory.OTHER).name,
+                    language = aiMetadata.language ?: project.languageEnum().labelAr,
+                    subject = aiMetadata.subject,
+                    verificationStatus = if (outcome?.hasOcrPages == true) {
+                        SourceVerificationStatus.UNVERIFIED.wireValue
+                    } else {
+                        SourceVerificationStatus.PARTIALLY_VERIFIED.wireValue
+                    },
+                    originalFilePath = stored.file.absolutePath,
+                    originalFileName = stored.originalFileName,
+                    mimeType = stored.mimeType,
+                    fileHash = stored.fileHash,
+                    extractionStatus = extractionStatus.wireValue,
+                    extractionMessage = outcome?.statusMessage ?: extractErr,
+                    hasOcrPages = outcome?.hasOcrPages == true,
+                    fieldOrigins = origins
+                )
+
+                _pendingUploadedSourceDraft.value = PendingUploadedSourceDraft(
+                    storedFile = stored,
+                    extractionOutcome = outcome,
+                    extractionErrorMessage = extractErr,
+                    suggestedMetadata = aiMetadata,
+                    draftRecord = draftRecord,
+                    extractedPages = outcome?.pages.orEmpty(),
+                    extractionMethodLabel = outcome?.method?.labelAr ?: "ملف مرفوع دون استخراج نصي"
+                )
+            } catch (e: Exception) {
+                stagedSourceId?.let { id ->
+                    withContext(Dispatchers.IO) { storage.deleteSourceDirectory(id) }
+                }
+                _error.value = e.localizedMessage ?: "تعذّر حفظ ملف المصدر محلياً."
+            } finally {
+                _isProcessingSourceFile.value = false
+            }
+        }
+    }
+
+    fun cancelPendingUploadedSource() {
+        val pending = _pendingUploadedSourceDraft.value ?: return
+        _pendingUploadedSourceDraft.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            localSourceStorage?.deleteSourceDirectory(pending.storedFile.sourceId)
+        }
+    }
+
+    fun checkDuplicateForDraft(
+        title: String,
+        author: String,
+        fileHash: String?,
+        discoveryMethod: DiscoveryMethod,
+        excludeSourceId: String? = null
+    ): DuplicateCheckResult {
+        val existing = (sourceRecordsState.value as? UiState.Success)?.data.orEmpty()
+        return SourceDuplicateDetector.checkDuplicates(
+            candidateTitle = title,
+            candidateAuthor = author,
+            candidateFileHash = fileHash,
+            discoveryMethod = discoveryMethod,
+            existingSources = existing,
+            excludeSourceId = excludeSourceId
+        )
+    }
+
+    fun saveNewSourceRecord(
+        record: SourceRecord,
+        pages: List<ExtractedSourcePage> = emptyList(),
+        extractionMethodLabel: String = "",
+        onSaved: () -> Unit = {}
+    ) {
+        if (record.title.trim().isEmpty()) {
+            _error.value = "يرجى إدخال عنوان المصدر."
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val resolvedId = record.resolvedSourceId().ifBlank { UUID.randomUUID().toString() }
+            val prepared = record.copy(
+                id = resolvedId,
+                sourceId = resolvedId,
+                userId = currentUserId,
+                projectId = projectId
+            )
+            repository.saveSourceRecord(currentUserId, projectId, prepared)
+                .onSuccess { savedId ->
+                    if (pages.isNotEmpty()) {
+                        repository.saveSourcePages(
+                            userId = currentUserId,
+                            projectId = projectId,
+                            sourceId = savedId,
+                            pages = pages,
+                            extractionMethod = extractionMethodLabel.ifBlank { "استخراج نصي" }
+                        ).onFailure { pageErr ->
+                            _error.value = "تم حفظ بيانات المصدر، لكن تعذر حفظ الصفحات المستخرجة: ${pageErr.localizedMessage ?: ""}"
+                        }
+                    }
+                    _pendingUploadedSourceDraft.value = null
+                    _message.value = "تم حفظ المصدر في مكتبة المشروع."
+                    onSaved()
+                }
+                .onFailure { err ->
+                    _error.value = err.localizedMessage ?: "تعذّر حفظ المصدر."
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun mergeDuplicateSource(
+        existing: SourceRecord,
+        incoming: SourceRecord,
+        newPages: List<ExtractedSourcePage> = emptyList(),
+        extractionMethodLabel: String = "",
+        onMerged: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            var merged = SourceDuplicateDetector.mergeRecords(existing, incoming)
+            val attachIncomingFile = existing.originalFilePath.isNullOrBlank() &&
+                !incoming.originalFilePath.isNullOrBlank()
+            if (attachIncomingFile) {
+                merged = merged.copy(
+                    originalFilePath = incoming.originalFilePath,
+                    originalFileName = incoming.originalFileName,
+                    mimeType = incoming.mimeType,
+                    fileHash = incoming.fileHash,
+                    extractionStatus = incoming.extractionStatus,
+                    extractionMessage = incoming.extractionMessage,
+                    hasOcrPages = incoming.hasOcrPages
+                )
+            }
+            repository.updateSourceRecord(currentUserId, projectId, merged)
+                .onSuccess {
+                    if (attachIncomingFile && newPages.isNotEmpty()) {
+                        repository.saveSourcePages(
+                            userId = currentUserId,
+                            projectId = projectId,
+                            sourceId = existing.resolvedSourceId(),
+                            pages = newPages,
+                            extractionMethod = extractionMethodLabel.ifBlank { "استخراج نصي" }
+                        )
+                    } else if (!attachIncomingFile && incoming.discoveryMethodEnum() == DiscoveryMethod.UPLOADED_FILE) {
+                        val incomingId = incoming.resolvedSourceId()
+                        if (incomingId.isNotBlank() && incomingId != existing.resolvedSourceId()) {
+                            withContext(Dispatchers.IO) {
+                                localSourceStorage?.deleteSourceDirectory(incomingId)
+                            }
+                        }
+                    }
+                    _pendingUploadedSourceDraft.value = null
+                    _message.value = "تم دمج البيانات والملاحظات والوسوم في المصدر الموجود."
+                    onMerged()
+                }
+                .onFailure { err ->
+                    _error.value = err.localizedMessage ?: "تعذّر دمج بيانات المصدرين."
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun updateExistingSource(
+        record: SourceRecord,
+        onUpdated: () -> Unit = {}
+    ) {
+        if (record.title.trim().isEmpty()) {
+            _error.value = "عنوان المصدر لا يمكن أن يكون فارغاً."
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.updateSourceRecord(currentUserId, projectId, record)
+                .onSuccess {
+                    _message.value = "تم تحديث بطاقة المصدر."
+                    onUpdated()
+                }
+                .onFailure { err ->
+                    _error.value = err.localizedMessage ?: "تعذّر تحديث المصدر."
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun deleteSource(record: SourceRecord) {
+        val targetId = record.resolvedSourceId()
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.deleteSourceRecord(currentUserId, projectId, targetId)
+                .onSuccess {
+                    withContext(Dispatchers.IO) {
+                        localSourceStorage?.deleteSourceDirectory(targetId)
+                    }
+                    if (_selectedSourceIdForViewer.value == targetId) {
+                        _selectedSourceIdForViewer.value = null
+                    }
+                    _message.value = "تم حذف المصدر وملفه المحلي إن وُجد."
+                }
+                .onFailure { err ->
+                    _error.value = err.localizedMessage ?: "تعذّر حذف المصدر."
+                }
             _isBusy.value = false
         }
     }

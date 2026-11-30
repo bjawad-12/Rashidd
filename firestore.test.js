@@ -613,3 +613,400 @@ test("University guides and nested rules subcollection enforce ownership, schema
       })
   );
 });
+
+test("Prompt 2 Research Sources Library (Path A + Path B + nested pages) enforces schema, immutability, and ownership", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  const projRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("projects")
+    .doc("proj_sources");
+
+  await assertSucceeds(projRef.set(validProjectPayload(ALICE_UID)));
+
+  // Reject orphaned source page when parent source doc does not exist
+  await assertFails(
+    projRef
+      .collection("sources")
+      .doc("missing_src")
+      .collection("pages")
+      .doc("1")
+      .set({
+        userId: ALICE_UID,
+        projectId: "proj_sources",
+        sourceId: "missing_src",
+        pageNumber: 1,
+        text: "نص يتيم",
+        isOcr: false,
+        extractionMethod: "PDFBox",
+        createdAt: now,
+      })
+  );
+
+  // Path A: UPLOADED_FILE SourceRecord
+  const uploadedRef = projRef.collection("sources").doc("src_upload_1");
+  await assertSucceeds(
+    uploadedRef.set({
+      userId: ALICE_UID,
+      projectId: "proj_sources",
+      sourceId: "src_upload_1",
+      discoveryMethod: "UPLOADED_FILE",
+      sourceRole: "GENERAL_REFERENCE",
+      author: "ابن رشد الحفيد",
+      title: "بداية المجتهد ونهاية المقتصد",
+      publisher: "دار الحديث",
+      publicationYear: "2004",
+      pageCount: 2,
+      sourceType: "FIQH_USUL",
+      language: "العربية",
+      verificationStatus: "partially_verified",
+      originalFilePath: "/data/user/0/com.aistudio.rasheed.qkmzpw/files/sources/src_upload_1/original.pdf",
+      originalFileName: "bidaya.pdf",
+      mimeType: "application/pdf",
+      fileHash: "abc123def456",
+      extractionStatus: "extracted",
+      hasOcrPages: false,
+      collections: ["الفقه المالكي"],
+      tags: ["العقود", "البيوع"],
+      fieldOrigins: {
+        title: "AUTO_EXTRACTED",
+        author: "AUTO_EXTRACTED",
+      },
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Path A nested SourcePage
+  await assertSucceeds(
+    uploadedRef.collection("pages").doc("1").set({
+      userId: ALICE_UID,
+      projectId: "proj_sources",
+      sourceId: "src_upload_1",
+      pageNumber: 1,
+      text: "كتاب البيوع: أركان البيع وشروط الصحة.",
+      isOcr: false,
+      extractionMethod: "استخراج نصي مباشر عبر PDFBox",
+      createdAt: now,
+    })
+  );
+
+  // Valid SourceRecord update (editing notes, collections, role, fieldOrigins)
+  await assertSucceeds(
+    uploadedRef.update({
+      sourceRole: "PRIMARY_SOURCE",
+      readingNotes: "مرجع تأسيسي في الفقه المقارن",
+      collections: ["الفقه المالكي", "أصول الفقه"],
+      fieldOrigins: {
+        title: "AUTO_EXTRACTED",
+        author: "RESEARCHER_EDITED",
+      },
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Reject immutable discoveryMethod mutation on update
+  await assertFails(
+    uploadedRef.update({
+      discoveryMethod: "MANUAL_ENTRY",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Path B: MANUAL_ENTRY SourceRecord
+  const manualRef = projRef.collection("sources").doc("src_manual_1");
+  await assertSucceeds(
+    manualRef.set({
+      userId: ALICE_UID,
+      projectId: "proj_sources",
+      sourceId: "src_manual_1",
+      discoveryMethod: "MANUAL_ENTRY",
+      sourceRole: "PREVIOUS_STUDY",
+      author: "د. محمد الزين",
+      title: "النظرية العامة للالتزامات: العقد",
+      publisher: "مطبعة الوفاء",
+      publicationPlace: "تونس",
+      publicationYear: "2018",
+      edition: "3",
+      pageCount: 410,
+      sourceType: "LEGAL_BOOK",
+      language: "العربية",
+      verificationStatus: "verified",
+      sourceUrl: "https://example.edu/book/123",
+      manualExcerpt: "يقوم العقد على تراضي المتعاقدين على العناصر الأساسية.",
+      manualExcerptPage: 45,
+      extractionStatus: "not_applicable",
+      hasOcrPages: false,
+      collections: ["القانون المدني"],
+      tags: ["التراضي"],
+      readingNotes: "مرجع أساسي للمبحث الأول.",
+      fieldOrigins: {},
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Reject invalid sourceRole
+  await assertFails(
+    projRef.collection("sources").doc("src_bad_role").set({
+      userId: ALICE_UID,
+      projectId: "proj_sources",
+      sourceId: "src_bad_role",
+      discoveryMethod: "MANUAL_ENTRY",
+      sourceRole: "UNKNOWN_ROLE",
+      author: "مؤلف",
+      title: "عنوان",
+      pageCount: 0,
+      sourceType: "OTHER",
+      language: "العربية",
+      verificationStatus: "unverified",
+      extractionStatus: "not_applicable",
+      hasOcrPages: false,
+      collections: [],
+      tags: [],
+      fieldOrigins: {},
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Reject cross-user read on nested source pages
+  await assertFails(
+    bobDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("projects")
+      .doc("proj_sources")
+      .collection("sources")
+      .doc("src_upload_1")
+      .collection("pages")
+      .get()
+  );
+});
+
+test("Prompt 3 Footnotes create, read, content update, and section footnoteAnchors update succeed for owner", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  const projRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("projects")
+    .doc("proj_fn_1");
+
+  await assertSucceeds(projRef.set(validProjectPayload(ALICE_UID)));
+
+  const secRef = projRef.collection("sections").doc("sec_fn_1");
+  await assertSucceeds(
+    secRef.set({
+      userId: ALICE_UID,
+      projectId: "proj_fn_1",
+      title: "المبحث الأول",
+      content: "نص قانوني[[fn:fn_1]] ومناقشة فقهية.",
+      wordCount: 5,
+      footnoteAnchors: [
+        { footnoteId: "fn_1", paragraphIndex: 0, charOffset: 10, orderIndex: 0 },
+      ],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Update section with re-parsed footnoteAnchors
+  await assertSucceeds(
+    secRef.update({
+      content: "نص قانوني[[fn:fn_1]] ومناقشة فقهية[[fn:fn_2]].",
+      wordCount: 5,
+      footnoteAnchors: [
+        { footnoteId: "fn_1", paragraphIndex: 0, charOffset: 10, orderIndex: 0 },
+        { footnoteId: "fn_2", paragraphIndex: 0, charOffset: 34, orderIndex: 1 },
+      ],
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  const fnRef = projRef.collection("footnotes").doc("fn_1");
+  await assertSucceeds(
+    fnRef.set({
+      userId: ALICE_UID,
+      projectId: "proj_fn_1",
+      footnoteId: "fn_1",
+      sectionId: "sec_fn_1",
+      anchorPosition: { paragraphIndex: 0, charOffset: 10, orderIndex: 0 },
+      renumberVersion: 1,
+      footnoteText: "انظر تفصيل المسألة في نظرية العقد",
+      sourceId: "src_1",
+      citedPage: 45,
+      citationFormat: "FOOTNOTE_CLASSIC",
+      isManualUnverified: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(fnRef.get());
+  await assertSucceeds(projRef.collection("footnotes").get());
+
+  // Content update without touching anchorPosition/renumberVersion succeeds
+  await assertSucceeds(
+    fnRef.update({
+      footnoteText: "انظر تفصيل المسألة مع المقارنة",
+      citedPage: 47,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+});
+
+test("Prompt 3 Cross-user isolation and schema checks block unauthorized access to footnotes", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  const projRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("projects")
+    .doc("proj_fn_2");
+
+  await assertSucceeds(projRef.set(validProjectPayload(ALICE_UID)));
+
+  const fnRef = projRef.collection("footnotes").doc("fn_alice_1");
+  await assertSucceeds(
+    fnRef.set({
+      userId: ALICE_UID,
+      projectId: "proj_fn_2",
+      footnoteId: "fn_alice_1",
+      sectionId: "sec_1",
+      anchorPosition: { paragraphIndex: 0, charOffset: 5, orderIndex: 0 },
+      renumberVersion: 1,
+      footnoteText: "هامش خاص بالباحث",
+      isManualUnverified: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Orphaned footnote for nonexistent project fails
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("projects")
+      .doc("missing_proj")
+      .collection("footnotes")
+      .doc("fn_orphan")
+      .set({
+        userId: ALICE_UID,
+        projectId: "missing_proj",
+        footnoteId: "fn_orphan",
+        sectionId: "sec_1",
+        anchorPosition: { paragraphIndex: 0, charOffset: 0, orderIndex: 0 },
+        renumberVersion: 1,
+        footnoteText: "يتيم",
+        isManualUnverified: false,
+        createdAt: now,
+        updatedAt: now,
+      })
+  );
+
+  // Bob cannot read, list, create, update, or delete Alice's footnotes
+  const bobAliceProj = bobDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("projects")
+    .doc("proj_fn_2");
+
+  await assertFails(bobAliceProj.collection("footnotes").doc("fn_alice_1").get());
+  await assertFails(bobAliceProj.collection("footnotes").get());
+  await assertFails(
+    bobAliceProj.collection("footnotes").doc("fn_bob_inject").set({
+      userId: ALICE_UID,
+      projectId: "proj_fn_2",
+      footnoteId: "fn_bob_inject",
+      sectionId: "sec_1",
+      anchorPosition: { paragraphIndex: 0, charOffset: 0, orderIndex: 0 },
+      renumberVersion: 1,
+      footnoteText: "حقن غير مصرح",
+      isManualUnverified: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    bobAliceProj.collection("footnotes").doc("fn_alice_1").update({
+      footnoteText: "تعديل غير مصرح",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertFails(bobAliceProj.collection("footnotes").doc("fn_alice_1").delete());
+});
+
+test("Prompt 3 Footnotes enforce anchorPosition immutability unless updated via renumber flow", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  const projRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("projects")
+    .doc("proj_fn_3");
+
+  await assertSucceeds(projRef.set(validProjectPayload(ALICE_UID)));
+
+  const fnRef = projRef.collection("footnotes").doc("fn_renum_1");
+  await assertSucceeds(
+    fnRef.set({
+      userId: ALICE_UID,
+      projectId: "proj_fn_3",
+      footnoteId: "fn_renum_1",
+      sectionId: "sec_1",
+      anchorPosition: { paragraphIndex: 0, charOffset: 12, orderIndex: 0 },
+      renumberVersion: 1,
+      footnoteText: "هامش أول",
+      sourceId: "src_1",
+      citedPage: 10,
+      isManualUnverified: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Silent mutation of anchorPosition without incrementing renumberVersion MUST FAIL
+  await assertFails(
+    fnRef.update({
+      anchorPosition: { paragraphIndex: 1, charOffset: 40, orderIndex: 1 },
+      updatedAt: new Date(Date.now() - 800),
+    })
+  );
+
+  // Skipping renumberVersion (1 -> 3) MUST FAIL
+  await assertFails(
+    fnRef.update({
+      anchorPosition: { paragraphIndex: 1, charOffset: 40, orderIndex: 1 },
+      renumberVersion: 3,
+      updatedAt: new Date(Date.now() - 700),
+    })
+  );
+
+  // Immutable sectionId mutation MUST FAIL
+  await assertFails(
+    fnRef.update({
+      sectionId: "sec_other",
+      updatedAt: new Date(Date.now() - 600),
+    })
+  );
+
+  // Legitimate renumber flow (renumberVersion: existing + 1 = 2) SUCCEEDS
+  await assertSucceeds(
+    fnRef.update({
+      anchorPosition: { paragraphIndex: 1, charOffset: 40, orderIndex: 1 },
+      renumberVersion: 2,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+});
+
+

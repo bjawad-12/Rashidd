@@ -26,6 +26,8 @@ import com.example.data.ai.FirebaseRasheedAiService
 import com.example.data.guides.GuideDocumentProcessor
 import com.example.data.guides.LocalGuideStorage
 import com.example.data.repository.ResearchRepository
+import com.example.data.sources.LocalSourceStorage
+import com.example.data.sources.SourceDocumentProcessor
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CreateProjectScreen
 import com.example.ui.screens.DashboardScreen
@@ -189,6 +191,12 @@ private fun AuthenticatedRasheedApp(currentUserId: String) {
                             storage = guideStorage,
                             aiService = aiService
                         )
+                        val sourceStorage = LocalSourceStorage(app)
+                        val sourceProcessor = SourceDocumentProcessor(
+                            appContext = app,
+                            storage = sourceStorage,
+                            aiService = aiService
+                        )
                         WorkspaceViewModel(
                             repository = ResearchRepository(app),
                             aiService = aiService,
@@ -196,7 +204,9 @@ private fun AuthenticatedRasheedApp(currentUserId: String) {
                             projectId = projectId,
                             savedStateHandle = createSavedStateHandle(),
                             localGuideStorage = guideStorage,
-                            guideDocumentProcessor = guideProcessor
+                            guideDocumentProcessor = guideProcessor,
+                            localSourceStorage = sourceStorage,
+                            sourceDocumentProcessor = sourceProcessor
                         )
                     }
                 }

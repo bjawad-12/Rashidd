@@ -7,6 +7,7 @@ import com.example.domain.model.ExtractedGuidePage
 import com.example.domain.model.ExtractedRuleCategory
 import com.example.domain.model.ResearchProject
 import com.example.domain.model.RuleConfidence
+import com.example.domain.model.SourceCategory
 import com.google.firebase.Firebase
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Schema
@@ -66,6 +67,19 @@ data class GuideRuleExtractionResult(
     val partialFailure: Boolean = false
 )
 
+data class ExtractedSourceMetadata(
+    val title: String? = null,
+    val author: String? = null,
+    val publisher: String? = null,
+    val publicationPlace: String? = null,
+    val publicationYear: String? = null,
+    val edition: String? = null,
+    val volume: String? = null,
+    val sourceCategory: SourceCategory? = null,
+    val language: String? = null,
+    val subject: String? = null
+)
+
 interface RasheedAiService {
     suspend fun reviewProblematic(project: ResearchProject): Result<ProblematicReviewResult>
     suspend fun reviewParagraph(
@@ -91,6 +105,12 @@ interface RasheedAiService {
         issuingInstitution: String,
         pages: List<ExtractedGuidePage>
     ): Result<GuideRuleExtractionResult> = Result.failure(UnsupportedOperationException("Guide rule extraction is not configured."))
+
+    suspend fun extractSourceMetadata(
+        project: ResearchProject,
+        fileName: String,
+        firstPagesText: String
+    ): Result<ExtractedSourceMetadata> = Result.failure(UnsupportedOperationException("Source metadata extraction is not configured."))
 }
 
 class FirebaseRasheedAiService internal constructor(
@@ -99,6 +119,7 @@ class FirebaseRasheedAiService internal constructor(
     private val imageOcrInvoker: (suspend (ByteArray, String, Int) -> String?)? = null,
     private val pdfOcrInvoker: (suspend (ByteArray) -> String?)? = null,
     private val guideRulesInvoker: (suspend (String) -> String?)? = null,
+    private val sourceMetadataInvoker: (suspend (String) -> String?)? = null,
     private val requestTimeoutMs: Long = REQUEST_TIMEOUT_MS,
     private val retryBackoffMs: List<Long> = RETRY_BACKOFF_MS,
     private val delayFn: suspend (Long) -> Unit = { delay(it) }
@@ -110,6 +131,7 @@ class FirebaseRasheedAiService internal constructor(
         imageOcrInvoker = null,
         pdfOcrInvoker = null,
         guideRulesInvoker = null,
+        sourceMetadataInvoker = null,
         requestTimeoutMs = REQUEST_TIMEOUT_MS,
         retryBackoffMs = RETRY_BACKOFF_MS,
         delayFn = { delay(it) }
@@ -245,6 +267,29 @@ class FirebaseRasheedAiService internal constructor(
         )
     }
 
+    private val sourceMetadataSchema = Schema.obj(
+        properties = mapOf(
+            "title" to Schema.string(description = "عنوان الكتاب أو المقال أو النص كما ورد صراحة دون اختلاق"),
+            "author" to Schema.string(description = "اسم المؤلف أو الجهة الرسمية أو المحكمة كما ورد صراحة"),
+            "publisher" to Schema.string(description = "اسم الناشر أو الدار أو المجلة أو الجامعة إن ورد"),
+            "publicationPlace" to Schema.string(description = "مكان النشر إن ورد صراحة"),
+            "publicationYear" to Schema.string(description = "سنة النشر أو الإصدار كما وردت"),
+            "edition" to Schema.string(description = "الطبعة إن وردت صراحة"),
+            "volume" to Schema.string(description = "المجلد أو الجزء إن ورد صراحة"),
+            "sourceCategory" to Schema.enumeration(
+                values = SourceCategory.entries.map { it.wireValue },
+                description = "تصنيف المصدر الأقرب"
+            ),
+            "language" to Schema.string(description = "لغة المصدر الرئيسية"),
+            "subject" to Schema.string(description = "الموضوع أو المجال العلمي المستفاد من الصفحات الأولى")
+        ),
+        optionalProperties = listOf(
+            "title", "author", "publisher", "publicationPlace",
+            "publicationYear", "edition", "volume", "sourceCategory",
+            "language", "subject"
+        )
+    )
+
     private val guideRulesModel by lazy {
         Firebase.ai.generativeModel(
             modelName = MODEL_NAME,
@@ -252,6 +297,20 @@ class FirebaseRasheedAiService internal constructor(
                 responseMimeType = "application/json"
                 responseSchema = guideRulesSchema
                 temperature = 0.15f
+            },
+            systemInstruction = content {
+                text(RASHEED_SYSTEM_INSTRUCTION)
+            }
+        )
+    }
+
+    private val sourceMetadataModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = MODEL_NAME,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = sourceMetadataSchema
+                temperature = 0.1f
             },
             systemInstruction = content {
                 text(RASHEED_SYSTEM_INSTRUCTION)
@@ -570,6 +629,59 @@ class FirebaseRasheedAiService internal constructor(
             }
         }
         return GuideRuleExtractionResult(rules = parsedRules, statusMessage = statusMsg)
+    }
+
+    override suspend fun extractSourceMetadata(
+        project: ResearchProject,
+        fileName: String,
+        firstPagesText: String
+    ): Result<ExtractedSourceMetadata> {
+        if (firstPagesText.isBlank()) {
+            return Result.success(ExtractedSourceMetadata())
+        }
+        val prompt = """
+            استخرج البيانات الببليوغرافية الظاهرة صراحة فقط من الصفحات الأولى للمصدر التالي (سياق البحث: ${project.disciplineEnum().labelAr}):
+            - اسم الملف: $fileName
+            - مقتطف الصفحات الأولى:
+            \"\"\"
+            ${firstPagesText.take(6000)}
+            \"\"\"
+
+            التعليمات الصارمة:
+            1. استخرج فقط المعلومات الموجودة صراحة في النص أعلاه (العنوان، المؤلف، الناشر، مكان النشر، سنة النشر، الطبعة، المجلد، اللغة، الموضوع، التصنيف).
+            2. يُمنع منعاً باتاً اختلاق أو استنتاج أو تخمين أي بيانات غير مذكورة صراحة؛ إذا غاب أي حقل فأعده فارغاً أو null.
+            3. صمّم sourceCategory حصراً من: LEGISLATION, JUDICIAL_DECISION, LEGAL_BOOK, ISLAMIC_HERITAGE, FIQH_USUL, HADITH_TAFSIR, THESIS, ARTICLE, LECTURE, OTHER.
+        """.trimIndent()
+
+        return executeWithResilience(tag = "Source metadata extraction") {
+            val rawJson = if (sourceMetadataInvoker != null) {
+                sourceMetadataInvoker.invoke(prompt)
+            } else {
+                sourceMetadataModel.generateContent(prompt).text
+            } ?: throw IllegalStateException("أعاد النموذج استجابة فارغة.")
+
+            parseSourceMetadataJson(rawJson)
+        }
+    }
+
+    internal fun parseSourceMetadataJson(rawJson: String): ExtractedSourceMetadata {
+        val json = JSONObject(rawJson)
+        fun optClean(key: String): String? =
+            json.optString(key).trim().takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+
+        val rawCat = optClean("sourceCategory")
+        return ExtractedSourceMetadata(
+            title = optClean("title")?.take(300),
+            author = optClean("author")?.take(200),
+            publisher = optClean("publisher")?.take(200),
+            publicationPlace = optClean("publicationPlace")?.take(120),
+            publicationYear = optClean("publicationYear")?.take(40),
+            edition = optClean("edition")?.take(80),
+            volume = optClean("volume")?.take(80),
+            sourceCategory = rawCat?.let { SourceCategory.fromRaw(it) },
+            language = optClean("language")?.take(80),
+            subject = optClean("subject")?.take(200)
+        )
     }
 
     private fun chunkGuidePages(

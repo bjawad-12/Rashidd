@@ -10,9 +10,13 @@ import com.example.domain.model.AiInterventionLog
 import com.example.domain.model.ClarityLevel
 import com.example.domain.model.DegreeLevel
 import com.example.domain.model.DisciplineCategory
+import com.example.domain.model.DiscoveryMethod
 import com.example.domain.model.DocumentSection
 import com.example.domain.model.ExtractedGuideRule
 import com.example.domain.model.ExtractedRuleCategory
+import com.example.domain.model.ExtractedSourcePage
+import com.example.domain.model.FootnoteAnchorEngine
+import com.example.domain.model.FootnoteRecord
 import com.example.domain.model.GuideExtractionStatus
 import com.example.domain.model.GuideRuleCategory
 import com.example.domain.model.GuideScope
@@ -28,7 +32,13 @@ import com.example.domain.model.RevisionActionType
 import com.example.domain.model.RevisionEntry
 import com.example.domain.model.RuleApprovalStatus
 import com.example.domain.model.RuleConfidence
+import com.example.domain.model.SourceCategory
+import com.example.domain.model.SourceExtractionStatus
+import com.example.domain.model.SourcePage
+import com.example.domain.model.SourceRecord
+import com.example.domain.model.SourceRole
 import com.example.domain.model.SourceType
+import com.example.domain.model.SourceVerificationStatus
 import com.example.domain.model.SupervisorNote
 import com.example.domain.model.SupervisorNoteStatus
 import com.example.domain.model.SupervisorNoteType
@@ -256,6 +266,12 @@ open class ResearchRepository(
             val guidesSnapshot = projectRef.collection("university_guides").get().await()
             for (guideDoc in guidesSnapshot.documents) {
                 deleteCollectionInBatches(guideDoc.reference.collection("rules"))
+            }
+
+            // Cascade delete nested pages subcollection under each sources document first
+            val sourcesSnapshot = projectRef.collection("sources").get().await()
+            for (sourceDoc in sourcesSnapshot.documents) {
+                deleteCollectionInBatches(sourceDoc.reference.collection("pages"))
             }
 
             for (subcollection in PROJECT_SUBCOLLECTIONS) {
@@ -490,6 +506,15 @@ open class ResearchRepository(
             val secRef = projectRef.collection("sections").document(section.id)
             val revRef = projectRef.collection("revisions").document()
 
+            val anchorsPayload = FootnoteAnchorEngine.parseAnchors(boundedContent).map { anchor ->
+                mapOf(
+                    "footnoteId" to anchor.footnoteId,
+                    "paragraphIndex" to anchor.paragraphIndex,
+                    "charOffset" to anchor.charOffset,
+                    "orderIndex" to anchor.orderIndex
+                )
+            }
+
             val batch = db.batch()
             batch.update(
                 secRef,
@@ -497,6 +522,7 @@ open class ResearchRepository(
                     "content" to boundedContent,
                     "wordCount" to wordCount,
                     "lastChangeReason" to cleanReason,
+                    "footnoteAnchors" to anchorsPayload,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             )
@@ -548,6 +574,178 @@ open class ResearchRepository(
                     ).sortedByDescending { it.createdAt?.seconds ?: 0L }
                 }
         )
+    }
+
+    // --- 4B. Structured Footnotes (Prompt 3) ---
+
+    open fun observeFootnotes(userId: String, projectId: String): Flow<List<FootnoteRecord>> {
+        val path = "users/$userId/projects/$projectId/footnotes"
+        return safeSnapshotFlow(
+            uid = userId,
+            path = path,
+            opType = OperationType.LIST,
+            upstream = db.collection("users").document(userId)
+                .collection("projects").document(projectId)
+                .collection("footnotes")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        FootnoteRecord::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedWith(
+                        compareBy<FootnoteRecord>(
+                            { it.sectionId },
+                            { it.anchorPosition.orderIndex },
+                            { it.anchorPosition.charOffset }
+                        )
+                    )
+                }
+        )
+    }
+
+    open suspend fun createFootnote(
+        userId: String,
+        projectId: String,
+        footnote: FootnoteRecord
+    ): Result<String> {
+        var path = "users/$userId/projects/$projectId/footnotes"
+        return try {
+            val uid = requireUserId(userId)
+            val projectRef = db.collection("users").document(uid)
+                .collection("projects").document(projectId)
+            val docId = footnote.resolvedFootnoteId().ifBlank {
+                projectRef.collection("footnotes").document().id
+            }
+            val ref = projectRef.collection("footnotes").document(docId)
+            path = ref.path
+            val payload = mutableMapOf<String, Any>(
+                "userId" to uid,
+                "projectId" to projectId,
+                "footnoteId" to docId,
+                "sectionId" to footnote.sectionId,
+                "anchorPosition" to mapOf(
+                    "paragraphIndex" to footnote.anchorPosition.paragraphIndex.coerceAtLeast(0L),
+                    "charOffset" to footnote.anchorPosition.charOffset.coerceAtLeast(0L),
+                    "orderIndex" to footnote.anchorPosition.orderIndex.coerceAtLeast(0L)
+                ),
+                "renumberVersion" to 1L,
+                "footnoteText" to footnote.footnoteText.trim().take(4000),
+                "isManualUnverified" to footnote.isManualUnverified,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            footnote.sourceId?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["sourceId"] = it.take(128) }
+            footnote.citedPage?.takeIf { it > 0L }?.let { payload["citedPage"] = it }
+            footnote.citationFormat?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["citationFormat"] = it.take(80) }
+            footnote.manualSourceEntry?.trim()?.takeIf { it.isNotEmpty() }?.let { payload["manualSourceEntry"] = it.take(500) }
+            ref.set(payload).await()
+            Result.success(docId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    open suspend fun updateFootnoteContent(
+        userId: String,
+        projectId: String,
+        footnote: FootnoteRecord
+    ): Result<Unit> {
+        val fid = footnote.resolvedFootnoteId()
+        val path = "users/$userId/projects/$projectId/footnotes/$fid"
+        return try {
+            val uid = requireUserId(userId)
+            require(fid.isNotBlank())
+            val ref = db.collection("users").document(uid)
+                .collection("projects").document(projectId)
+                .collection("footnotes").document(fid)
+            val updates = mutableMapOf<String, Any>(
+                "footnoteText" to footnote.footnoteText.trim().take(4000),
+                "isManualUnverified" to footnote.isManualUnverified,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val sid = footnote.sourceId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+            updates["sourceId"] = sid ?: FieldValue.delete()
+            val page = footnote.citedPage?.takeIf { it > 0L }
+            updates["citedPage"] = page ?: FieldValue.delete()
+            val fmt = footnote.citationFormat?.trim()?.takeIf { it.isNotEmpty() }?.take(80)
+            updates["citationFormat"] = fmt ?: FieldValue.delete()
+            val manualSrc = footnote.manualSourceEntry?.trim()?.takeIf { it.isNotEmpty() }?.take(500)
+            updates["manualSourceEntry"] = manualSrc ?: FieldValue.delete()
+            ref.update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    open suspend fun renumberFootnotesBatch(
+        userId: String,
+        projectId: String,
+        renumbered: List<FootnoteRecord>
+    ): Result<Unit> {
+        if (renumbered.isEmpty()) return Result.success(Unit)
+        val path = "users/$userId/projects/$projectId/footnotes"
+        return try {
+            val uid = requireUserId(userId)
+            val projectRef = db.collection("users").document(uid)
+                .collection("projects").document(projectId)
+            for (chunk in renumbered.chunked(DELETE_BATCH_LIMIT)) {
+                val batch = db.batch()
+                for (fn in chunk) {
+                    val fid = fn.resolvedFootnoteId()
+                    if (fid.isBlank()) continue
+                    val ref = projectRef.collection("footnotes").document(fid)
+                    batch.update(
+                        ref,
+                        mapOf(
+                            "anchorPosition" to mapOf(
+                                "paragraphIndex" to fn.anchorPosition.paragraphIndex.coerceAtLeast(0L),
+                                "charOffset" to fn.anchorPosition.charOffset.coerceAtLeast(0L),
+                                "orderIndex" to fn.anchorPosition.orderIndex.coerceAtLeast(0L)
+                            ),
+                            "renumberVersion" to fn.renumberVersion.coerceAtLeast(2L),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                batch.commit().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    open suspend fun deleteFootnote(
+        userId: String,
+        projectId: String,
+        footnoteId: String
+    ): Result<Unit> {
+        val path = "users/$userId/projects/$projectId/footnotes/$footnoteId"
+        return try {
+            val uid = requireUserId(userId)
+            require(footnoteId.isNotBlank())
+            db.collection("users").document(uid)
+                .collection("projects").document(projectId)
+                .collection("footnotes").document(footnoteId)
+                .delete()
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
     }
 
     // --- 5. Research Sources ---
@@ -612,6 +810,292 @@ open class ResearchRepository(
             handleFirestoreError(e, OperationType.CREATE, path)
             Result.failure(e)
         }
+    }
+
+    // --- 5B. Prompt 2 Research Sources Library & Pages ---
+
+    open fun observeSourceRecords(userId: String, projectId: String): Flow<List<SourceRecord>> {
+        val path = "users/$userId/projects/$projectId/sources"
+        return safeSnapshotFlow(
+            uid = userId,
+            path = path,
+            opType = OperationType.LIST,
+            upstream = db.collection("users").document(userId)
+                .collection("projects").document(projectId)
+                .collection("sources")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.documents.mapNotNull { doc ->
+                        if (doc.contains("discoveryMethod")) {
+                            doc.toObject(
+                                SourceRecord::class.java,
+                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                            )
+                        } else {
+                            doc.toObject(
+                                ResearchSource::class.java,
+                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                            )?.let { legacy ->
+                                SourceRecord(
+                                    id = legacy.id,
+                                    sourceId = legacy.id,
+                                    userId = legacy.userId,
+                                    projectId = legacy.projectId,
+                                    discoveryMethod = DiscoveryMethod.MANUAL_ENTRY.name,
+                                    sourceRole = SourceRole.GENERAL_REFERENCE.name,
+                                    author = legacy.author,
+                                    title = legacy.title,
+                                    publisher = legacy.publisher,
+                                    publicationYear = legacy.year,
+                                    edition = legacy.edition,
+                                    volume = legacy.volumeOrPart,
+                                    sourceType = SourceCategory.fromRaw(legacy.sourceType).name,
+                                    verificationStatus = if (legacy.verifiedByResearcher) {
+                                        SourceVerificationStatus.VERIFIED.wireValue
+                                    } else {
+                                        SourceVerificationStatus.UNVERIFIED.wireValue
+                                    },
+                                    sourceUrl = legacy.urlOrIdentifier,
+                                    manualExcerpt = legacy.literalQuote,
+                                    extractionStatus = SourceExtractionStatus.NOT_APPLICABLE.wireValue,
+                                    readingNotes = legacy.readingSummary,
+                                    createdAt = legacy.createdAt,
+                                    updatedAt = legacy.updatedAt
+                                )
+                            }
+                        }
+                    }.sortedByDescending { it.updatedAt?.seconds ?: it.createdAt?.seconds ?: 0L }
+                }
+        )
+    }
+
+    open fun observeSourcePages(
+        userId: String,
+        projectId: String,
+        sourceId: String
+    ): Flow<List<SourcePage>> {
+        if (userId.isBlank() || projectId.isBlank() || sourceId.isBlank()) {
+            return flowOf(emptyList())
+        }
+        val path = "users/$userId/projects/$projectId/sources/$sourceId/pages"
+        return safeSnapshotFlow(
+            uid = userId,
+            path = path,
+            opType = OperationType.LIST,
+            upstream = db.collection("users").document(userId)
+                .collection("projects").document(projectId)
+                .collection("sources").document(sourceId)
+                .collection("pages")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        SourcePage::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedBy { it.pageNumber }
+                }
+        )
+    }
+
+    open suspend fun saveSourceRecord(
+        userId: String,
+        projectId: String,
+        record: SourceRecord
+    ): Result<String> {
+        val resolvedId = record.resolvedSourceId().ifBlank {
+            db.collection("users").document(userId)
+                .collection("projects").document(projectId)
+                .collection("sources").document().id
+        }
+        val path = "users/$userId/projects/$projectId/sources/$resolvedId"
+        return try {
+            val uid = requireUserId(userId)
+            val cleanTitle = record.title.trim().take(300)
+            require(cleanTitle.isNotEmpty()) { "يرجى إدخال عنوان المصدر." }
+            val ref = db.collection("users").document(uid)
+                .collection("projects").document(projectId)
+                .collection("sources").document(resolvedId)
+
+            val payload = buildSourceRecordPayload(
+                uid = uid,
+                projectId = projectId,
+                sourceId = resolvedId,
+                record = record,
+                includeCreateFields = true
+            )
+            ref.set(payload).await()
+            Result.success(resolvedId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    open suspend fun saveSourcePages(
+        userId: String,
+        projectId: String,
+        sourceId: String,
+        pages: List<ExtractedSourcePage>,
+        extractionMethod: String
+    ): Result<Int> {
+        val path = "users/$userId/projects/$projectId/sources/$sourceId/pages"
+        if (pages.isEmpty()) return Result.success(0)
+        return try {
+            val uid = requireUserId(userId)
+            val pagesCol = db.collection("users").document(uid)
+                .collection("projects").document(projectId)
+                .collection("sources").document(sourceId)
+                .collection("pages")
+
+            var savedCount = 0
+            for (chunk in pages.chunked(DELETE_BATCH_LIMIT)) {
+                val batch = db.batch()
+                for (page in chunk) {
+                    val pageNum = page.pageNumber.coerceIn(1, 10000)
+                    val ref = pagesCol.document(pageNum.toString())
+                    val payload = mapOf(
+                        "userId" to uid,
+                        "projectId" to projectId,
+                        "sourceId" to sourceId,
+                        "pageNumber" to pageNum.toLong(),
+                        "text" to page.text.take(100_000),
+                        "isOcr" to page.isOcr,
+                        "extractionMethod" to extractionMethod.take(120),
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                    batch.set(ref, payload)
+                    savedCount++
+                }
+                batch.commit().await()
+            }
+            Result.success(savedCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    open suspend fun updateSourceRecord(
+        userId: String,
+        projectId: String,
+        record: SourceRecord
+    ): Result<Unit> {
+        val sourceId = record.resolvedSourceId()
+        val path = "users/$userId/projects/$projectId/sources/$sourceId"
+        return try {
+            val uid = requireUserId(userId)
+            require(sourceId.isNotBlank())
+            val cleanTitle = record.title.trim().take(300)
+            require(cleanTitle.isNotEmpty()) { "يرجى إدخال عنوان المصدر." }
+
+            val ref = db.collection("users").document(uid)
+                .collection("projects").document(projectId)
+                .collection("sources").document(sourceId)
+            val payload = buildSourceRecordPayload(
+                uid = uid,
+                projectId = projectId,
+                sourceId = sourceId,
+                record = record,
+                includeCreateFields = false
+            )
+            ref.update(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    open suspend fun deleteSourceRecord(
+        userId: String,
+        projectId: String,
+        sourceId: String
+    ): Result<Unit> {
+        val path = "users/$userId/projects/$projectId/sources/$sourceId"
+        return try {
+            val uid = requireUserId(userId)
+            require(sourceId.isNotBlank())
+            val sourceRef = db.collection("users").document(uid)
+                .collection("projects").document(projectId)
+                .collection("sources").document(sourceId)
+            deleteCollectionInBatches(sourceRef.collection("pages"))
+            sourceRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    private fun buildSourceRecordPayload(
+        uid: String,
+        projectId: String,
+        sourceId: String,
+        record: SourceRecord,
+        includeCreateFields: Boolean
+    ): Map<String, Any> {
+        val sanitizedCollections = record.collections
+            .map { it.trim().take(80) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(10)
+        val sanitizedTags = record.tags
+            .map { it.trim().take(60) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(15)
+        val sanitizedOrigins = record.fieldOrigins
+            .filterKeys { it in com.example.domain.model.BibliographicFieldKeys.ALL_KEYS }
+            .mapValues { (_, v) ->
+                com.example.domain.model.FieldOrigin.fromRaw(v)?.name
+                    ?: com.example.domain.model.FieldOrigin.RESEARCHER_EDITED.name
+            }
+
+        val map = mutableMapOf<String, Any?>(
+            "sourceRole" to record.sourceRoleEnum().name,
+            "author" to record.author.trim().take(200),
+            "title" to record.title.trim().take(300),
+            "publisher" to record.publisher?.trim()?.takeIf { it.isNotEmpty() }?.take(200),
+            "publicationPlace" to record.publicationPlace?.trim()?.takeIf { it.isNotEmpty() }?.take(120),
+            "publicationYear" to record.publicationYear?.trim()?.takeIf { it.isNotEmpty() }?.take(40),
+            "edition" to record.edition?.trim()?.takeIf { it.isNotEmpty() }?.take(80),
+            "volume" to record.volume?.trim()?.takeIf { it.isNotEmpty() }?.take(80),
+            "pageCount" to record.pageCount.coerceIn(0L, 20000L),
+            "sourceType" to record.categoryEnum().name,
+            "language" to record.language.trim().take(80).ifEmpty { "العربية" },
+            "subject" to record.subject?.trim()?.takeIf { it.isNotEmpty() }?.take(200),
+            "verificationStatus" to record.verificationEnum().wireValue,
+            "originalFilePath" to record.originalFilePath?.trim()?.takeIf { it.isNotEmpty() }?.take(500),
+            "originalFileName" to record.originalFileName?.trim()?.takeIf { it.isNotEmpty() }?.take(260),
+            "mimeType" to record.mimeType?.trim()?.takeIf { it.isNotEmpty() }?.take(150),
+            "fileHash" to record.fileHash?.trim()?.takeIf { it.isNotEmpty() }?.take(128),
+            "sourceUrl" to record.sourceUrl?.trim()?.takeIf { it.isNotEmpty() }?.take(500),
+            "manualExcerpt" to record.manualExcerpt?.trim()?.takeIf { it.isNotEmpty() }?.take(8000),
+            "manualExcerptPage" to record.manualExcerptPage?.coerceIn(1L, 20000L),
+            "extractionStatus" to record.extractionStatusEnum().wireValue,
+            "extractionMessage" to record.extractionMessage?.trim()?.takeIf { it.isNotEmpty() }?.take(1000),
+            "hasOcrPages" to record.hasOcrPages,
+            "collections" to sanitizedCollections,
+            "tags" to sanitizedTags,
+            "readingNotes" to record.readingNotes?.trim()?.takeIf { it.isNotEmpty() }?.take(8000),
+            "fieldOrigins" to sanitizedOrigins,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (includeCreateFields) {
+            map["userId"] = uid
+            map["projectId"] = projectId
+            map["sourceId"] = sourceId
+            map["discoveryMethod"] = record.discoveryMethodEnum().name
+            map["createdAt"] = FieldValue.serverTimestamp()
+        }
+        return map.filterValues { it != null }.mapValues { it.value!! }
     }
 
     // --- 6. Supervisor Notes ---
@@ -1254,6 +1738,7 @@ open class ResearchRepository(
             "sections",
             "revisions",
             "sources",
+            "footnotes",
             "supervisor_notes",
             "university_guides",
             "ai_logs"

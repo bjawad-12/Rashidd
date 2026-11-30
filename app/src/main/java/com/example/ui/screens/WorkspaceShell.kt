@@ -100,6 +100,11 @@ fun WorkspaceShell(
     val sectionsState by viewModel.sectionsState.collectAsStateWithLifecycle()
     val revisionsState by viewModel.revisionsState.collectAsStateWithLifecycle()
     val sourcesState by viewModel.sourcesState.collectAsStateWithLifecycle()
+    val sourceRecordsState by viewModel.sourceRecordsState.collectAsStateWithLifecycle()
+    val selectedSourceIdForViewer by viewModel.selectedSourceIdForViewer.collectAsStateWithLifecycle()
+    val selectedSourcePagesState by viewModel.selectedSourcePagesState.collectAsStateWithLifecycle()
+    val isProcessingSourceFile by viewModel.isProcessingSourceFile.collectAsStateWithLifecycle()
+    val pendingUploadedSourceDraft by viewModel.pendingUploadedSourceDraft.collectAsStateWithLifecycle()
     val notesState by viewModel.supervisorNotesState.collectAsStateWithLifecycle()
     val guideRulesState by viewModel.guideRulesState.collectAsStateWithLifecycle()
     val universityGuidesState by viewModel.universityGuidesState.collectAsStateWithLifecycle()
@@ -107,6 +112,11 @@ fun WorkspaceShell(
     val detectedConflicts by viewModel.detectedConflicts.collectAsStateWithLifecycle()
     val isProcessingGuide by viewModel.isProcessingGuide.collectAsStateWithLifecycle()
     val aiLogsState by viewModel.aiLogsState.collectAsStateWithLifecycle()
+    val footnotesState by viewModel.footnotesState.collectAsStateWithLifecycle()
+    val selectedCitationStyle by viewModel.selectedCitationStyle.collectAsStateWithLifecycle()
+    val derivedBibliography by viewModel.derivedBibliography.collectAsStateWithLifecycle()
+    val citationInspectionIssues by viewModel.citationInspectionIssues.collectAsStateWithLifecycle()
+    val activeGuideCitationRules by viewModel.activeGuideCitationRules.collectAsStateWithLifecycle()
     val selectedSectionId by viewModel.selectedSectionId.collectAsStateWithLifecycle()
     val unsavedSectionDrafts by viewModel.unsavedSectionDrafts.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
@@ -336,6 +346,8 @@ fun WorkspaceShell(
                                     val guideDocuments = (universityGuidesState as? UiState.Success)?.data.orEmpty()
                                     val extractedGuideRules = (extractedRulesState as? UiState.Success)?.data.orEmpty()
                                     val aiLogs = (aiLogsState as? UiState.Success)?.data.orEmpty()
+                                    val footnotes = (footnotesState as? UiState.Success)?.data.orEmpty()
+                                    val sourceRecords = (sourceRecordsState as? UiState.Success)?.data.orEmpty()
 
                                     when (currentModule) {
                                         WorkspaceModule.OVERVIEW -> WorkspaceOverviewModule(
@@ -406,43 +418,94 @@ fun WorkspaceShell(
                                         )
 
                                         WorkspaceModule.EDITOR -> ManuscriptEditorModule(
-                                            project = loadedProject,
+                                             project = loadedProject,
+                                             sections = sections,
+                                             revisions = revisions,
+                                             selectedSectionId = selectedSectionId,
+                                             unsavedDrafts = unsavedSectionDrafts,
+                                             isBusy = isBusy,
+                                             paragraphReviewState = paragraphReviewState,
+                                             onSelectSection = viewModel::selectSection,
+                                             onUpdateDraft = viewModel::updateSectionDraft,
+                                             onCreateSection = viewModel::createSection,
+                                             onSaveSectionDraft = { sec, text, reason ->
+                                                 viewModel.saveSectionDraft(
+                                                     section = sec,
+                                                     newContent = text,
+                                                     changeReason = reason
+                                                 )
+                                             },
+                                             onRequestParagraphReview = { sec, text, mode ->
+                                                 viewModel.requestParagraphReview(loadedProject, sec, text, mode)
+                                             },
+                                             onDecideSuggestion = viewModel::decideOnParagraphSuggestion,
+                                             onRestoreRevision = viewModel::restoreRevision,
+                                             footnotes = footnotes,
+                                             sources = sourceRecords,
+                                             citationStyle = selectedCitationStyle,
+                                             onInsertFootnote = viewModel::insertFootnoteAtCursor,
+                                             onUpdateFootnote = viewModel::updateFootnote,
+                                             onDeleteFootnote = viewModel::deleteFootnoteFromSection,
+                                             onOpenFootnotesModule = { currentModule = WorkspaceModule.FOOTNOTES }
+                                         )
+
+                                        WorkspaceModule.FOOTNOTES -> FootnotesAndCitationsModule(
                                             sections = sections,
-                                            revisions = revisions,
-                                            selectedSectionId = selectedSectionId,
-                                            unsavedDrafts = unsavedSectionDrafts,
-                                            isBusy = isBusy,
-                                            paragraphReviewState = paragraphReviewState,
-                                            onSelectSection = viewModel::selectSection,
-                                            onUpdateDraft = viewModel::updateSectionDraft,
-                                            onCreateSection = viewModel::createSection,
-                                            onSaveSectionDraft = { sec, text, reason ->
-                                                viewModel.saveSectionDraft(
-                                                    section = sec,
-                                                    newContent = text,
-                                                    changeReason = reason
+                                            footnotes = footnotes,
+                                            sources = sourceRecords,
+                                            guideCitationRules = activeGuideCitationRules,
+                                            selectedStyle = selectedCitationStyle,
+                                            bibliography = derivedBibliography,
+                                            inspectionIssues = citationInspectionIssues,
+                                            onSelectCitationStyle = viewModel::setCitationStyle,
+                                            onJumpToSectionAnchor = { secId ->
+                                                viewModel.selectSection(secId)
+                                                currentModule = WorkspaceModule.EDITOR
+                                            },
+                                            onUpdateFootnote = { fn, text, sid, page, manual, isManual ->
+                                                viewModel.updateFootnote(
+                                                    footnote = fn,
+                                                    footnoteText = text,
+                                                    sourceId = sid,
+                                                    citedPage = page,
+                                                    citationFormat = selectedCitationStyle.name,
+                                                    manualSourceEntry = manual,
+                                                    isManualUnverified = isManual
                                                 )
                                             },
-                                            onRequestParagraphReview = { sec, text, mode ->
-                                                viewModel.requestParagraphReview(loadedProject, sec, text, mode)
+                                            onDeleteFootnote = { sec, fid ->
+                                                val currentText = unsavedSectionDrafts[sec.id] ?: sec.content
+                                                viewModel.deleteFootnoteFromSection(sec, currentText, fid)
                                             },
-                                            onDecideSuggestion = viewModel::decideOnParagraphSuggestion,
-                                            onRestoreRevision = viewModel::restoreRevision
-                                        )
-
-                                        WorkspaceModule.FOOTNOTES -> FootnotesFoundationModule(
-                                            sections = sections,
-                                            sources = sources,
-                                            guideRules = guideRules,
                                             onGoToSources = { currentModule = WorkspaceModule.SOURCES }
                                         )
 
-                                        WorkspaceModule.SOURCES -> SourcesRepositoryModule(
-                                            project = loadedProject,
-                                            sources = sources,
-                                            isBusy = isBusy,
-                                            onAddSource = viewModel::addSource
-                                        )
+                                        WorkspaceModule.SOURCES -> {
+                                            val contentResolver = androidx.compose.ui.platform.LocalContext.current.contentResolver
+                                            SourcesRepositoryModule(
+                                                project = loadedProject,
+                                                sources = sourceRecords,
+                                                isBusy = isBusy,
+                                                isProcessingSourceFile = isProcessingSourceFile,
+                                                pendingUploadedDraft = pendingUploadedSourceDraft,
+                                                selectedViewerSourceId = selectedSourceIdForViewer,
+                                                selectedSourcePagesState = selectedSourcePagesState,
+                                                onUploadSourceFile = { uri ->
+                                                    viewModel.prepareUploadedSource(
+                                                        project = loadedProject,
+                                                        contentResolver = contentResolver,
+                                                        uri = uri
+                                                    )
+                                                },
+                                                onCancelUploadedDraft = viewModel::cancelPendingUploadedSource,
+                                                onCheckDuplicate = viewModel::checkDuplicateForDraft,
+                                                onSaveNewSource = viewModel::saveNewSourceRecord,
+                                                onMergeDuplicate = viewModel::mergeDuplicateSource,
+                                                onUpdateSource = viewModel::updateExistingSource,
+                                                onDeleteSource = viewModel::deleteSource,
+                                                onOpenSourceViewer = viewModel::openSourceViewer
+                                            )
+                                        }
 
                                         WorkspaceModule.PRIOR_STUDIES -> PriorStudiesModule(
                                             project = loadedProject,

@@ -107,6 +107,7 @@
         "content": { "type": "string" },
         "wordCount": { "type": "integer" },
         "lastChangeReason": { "type": "string" },
+        "footnoteAnchors": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -155,6 +156,82 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "projectId", "sourceType", "title", "author", "verifiedByResearcher", "createdAt", "updatedAt"]
+    },
+    "SourceRecord": {
+      "title": "SourceRecord",
+      "description": "Research source library entry supporting local uploaded files (Path A) and manual bibliographic entry (Path B).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "sourceId": { "type": "string" },
+        "discoveryMethod": { "type": "string", "enum": ["UPLOADED_FILE", "MANUAL_ENTRY"] },
+        "sourceRole": { "type": "string", "enum": ["GENERAL_REFERENCE", "PREVIOUS_STUDY", "THEORETICAL_FRAMEWORK", "PRIMARY_SOURCE"] },
+        "author": { "type": "string" },
+        "title": { "type": "string" },
+        "publisher": { "type": "string" },
+        "publicationPlace": { "type": "string" },
+        "publicationYear": { "type": "string" },
+        "edition": { "type": "string" },
+        "volume": { "type": "string" },
+        "pageCount": { "type": "integer" },
+        "sourceType": { "type": "string", "enum": ["LEGISLATION", "JUDICIAL_DECISION", "LEGAL_BOOK", "ISLAMIC_HERITAGE", "FIQH_USUL", "HADITH_TAFSIR", "THESIS", "ARTICLE", "LECTURE", "OTHER"] },
+        "language": { "type": "string" },
+        "subject": { "type": "string" },
+        "verificationStatus": { "type": "string", "enum": ["verified", "partially_verified", "unverified"] },
+        "originalFilePath": { "type": "string" },
+        "originalFileName": { "type": "string" },
+        "mimeType": { "type": "string" },
+        "fileHash": { "type": "string" },
+        "sourceUrl": { "type": "string" },
+        "manualExcerpt": { "type": "string" },
+        "manualExcerptPage": { "type": "integer" },
+        "extractionStatus": { "type": "string", "enum": ["not_applicable", "queued", "extracting", "extracted", "needs_verification", "partial", "failed"] },
+        "extractionMessage": { "type": "string" },
+        "hasOcrPages": { "type": "boolean" },
+        "collections": { "type": "array" },
+        "tags": { "type": "array" },
+        "readingNotes": { "type": "string" },
+        "fieldOrigins": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "projectId",
+        "sourceId",
+        "discoveryMethod",
+        "sourceRole",
+        "author",
+        "title",
+        "pageCount",
+        "sourceType",
+        "language",
+        "verificationStatus",
+        "extractionStatus",
+        "hasOcrPages",
+        "collections",
+        "tags",
+        "fieldOrigins",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SourcePage": {
+      "title": "SourcePage",
+      "description": "Extracted page text preserving page boundaries and OCR verification flag for an uploaded source.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "sourceId": { "type": "string" },
+        "pageNumber": { "type": "integer" },
+        "text": { "type": "string" },
+        "isOcr": { "type": "boolean" },
+        "extractionMethod": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "projectId", "sourceId", "pageNumber", "text", "isOcr", "extractionMethod", "createdAt"]
     },
     "SupervisorNote": {
       "title": "SupervisorNote",
@@ -258,6 +335,47 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "projectId", "assistanceMode", "taskLabel", "originalText", "suggestedText", "decision", "createdAt", "updatedAt"]
+    },
+    "FootnoteRecord": {
+      "title": "FootnoteRecord",
+      "description": "Structured academic footnote anchored inside a manuscript section with optional SourceRecord link.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "footnoteId": { "type": "string" },
+        "sectionId": { "type": "string" },
+        "anchorPosition": {
+          "type": "object",
+          "properties": {
+            "paragraphIndex": { "type": "integer" },
+            "charOffset": { "type": "integer" },
+            "orderIndex": { "type": "integer" }
+          },
+          "required": ["paragraphIndex", "charOffset", "orderIndex"]
+        },
+        "renumberVersion": { "type": "integer" },
+        "footnoteText": { "type": "string" },
+        "sourceId": { "type": "string" },
+        "citedPage": { "type": "integer" },
+        "citationFormat": { "type": "string" },
+        "manualSourceEntry": { "type": "string" },
+        "isManualUnverified": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "projectId",
+        "footnoteId",
+        "sectionId",
+        "anchorPosition",
+        "renumberVersion",
+        "footnoteText",
+        "isManualUnverified",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -277,13 +395,21 @@
       "schema": { "$ref": "#/entities/DocumentSection" },
       "description": "Manuscript text sections."
     },
+    "/users/{userId}/projects/{projectId}/footnotes/{footnoteId}": {
+      "schema": { "$ref": "#/entities/FootnoteRecord" },
+      "description": "Structured academic footnotes anchored to manuscript sections."
+    },
     "/users/{userId}/projects/{projectId}/revisions/{revisionId}": {
       "schema": { "$ref": "#/entities/RevisionEntry" },
       "description": "Immutable revision snapshots for manuscript sections."
     },
     "/users/{userId}/projects/{projectId}/sources/{sourceId}": {
-      "schema": { "$ref": "#/entities/ResearchSource" },
-      "description": "Project bibliographic sources and reading cards."
+      "schema": { "$ref": "#/entities/SourceRecord" },
+      "description": "Project bibliographic sources, uploaded file metadata, and reading notes."
+    },
+    "/users/{userId}/projects/{projectId}/sources/{sourceId}/pages/{pageNumber}": {
+      "schema": { "$ref": "#/entities/SourcePage" },
+      "description": "Extracted page-by-page text for uploaded research sources."
     },
     "/users/{userId}/projects/{projectId}/supervisor_notes/{noteId}": {
       "schema": { "$ref": "#/entities/SupervisorNote" },

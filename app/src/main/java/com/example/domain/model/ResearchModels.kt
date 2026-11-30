@@ -263,6 +263,7 @@ data class DocumentSection(
     val content: String = "",
     val wordCount: Long = 0L,
     val lastChangeReason: String? = null,
+    val footnoteAnchors: List<SectionFootnoteAnchor> = emptyList(),
     val createdAt: Timestamp? = null,
     val updatedAt: Timestamp? = null
 )

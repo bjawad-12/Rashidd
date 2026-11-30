@@ -1,0 +1,587 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>رشيد — المساعد البحثي الأكاديمي</title>
+    <meta
+      name="description"
+      content="المساعد البحثي الأكاديمي لإعداد الرسائل والأطروحات العلمية"
+    />
+    <meta property="og:title" content="رشيد" />
+    <meta
+      property="og:description"
+      content="المساعد البحثي الأكاديمي لإعداد الرسائل والأطروحات العلمية"
+    />
+    <style>
+      @font-face {
+        font-family: "AmiriLocal";
+        src: url("/fonts/amiri.ttf") format("truetype");
+        font-weight: 400 700;
+        font-display: swap;
+      }
+      @font-face {
+        font-family: "IbmPlexArabicLocal";
+        src: url("/fonts/ibm-plex-sans-arabic.ttf") format("truetype");
+        font-weight: 400 700;
+        font-display: swap;
+      }
+
+      :root {
+        --bg: #faf7f0;
+        --surface: #ffffff;
+        --surface-muted: #f3ede0;
+        --ink: #122b3f;
+        --ink-muted: #52606d;
+        --border: #d8d0c0;
+        --gold: #a67c2e;
+        --emerald: #1b5e4a;
+        --emerald-soft: #ddf0e8;
+      }
+
+      html.dark {
+        --bg: #0e1720;
+        --surface: #15222e;
+        --surface-muted: #1d2d3d;
+        --ink: #ece5d5;
+        --ink-muted: #a6b4c2;
+        --border: #2d3e4e;
+        --gold: #d9b262;
+        --emerald: #6bc4a6;
+        --emerald-soft: #15382c;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font-family: "IbmPlexArabicLocal", system-ui, -apple-system, sans-serif;
+        line-height: 1.6;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      .app-shell {
+        display: grid;
+        grid-template-columns: 270px 1fr;
+        min-height: 100vh;
+      }
+
+      .sidebar {
+        background: var(--surface);
+        border-left: 1px solid var(--border);
+        padding: 20px 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 20px;
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+
+      .brand img {
+        width: 44px;
+        height: 44px;
+        border-radius: 10px;
+        object-fit: cover;
+        border: 1px solid var(--border);
+      }
+
+      .brand-title {
+        font-family: "AmiriLocal", serif;
+        font-size: 26px;
+        font-weight: 700;
+        line-height: 1.1;
+        margin: 0;
+      }
+
+      .nav-list {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+
+      .nav-btn {
+        appearance: none;
+        border: 1px solid transparent;
+        background: transparent;
+        color: var(--ink-muted);
+        font-family: inherit;
+        font-size: 14px;
+        font-weight: 600;
+        text-align: right;
+        padding: 10px 12px;
+        border-radius: 8px;
+        cursor: pointer;
+        transition: background-color 150ms ease, color 150ms ease;
+        white-space: nowrap;
+      }
+
+      .nav-btn:hover {
+        background: var(--surface-muted);
+        color: var(--ink);
+      }
+
+      .nav-btn[aria-current="page"] {
+        background: var(--ink);
+        color: var(--bg);
+      }
+
+      .main-area {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+      }
+
+      .topbar {
+        background: var(--surface);
+        border-bottom: 1px solid var(--border);
+        padding: 14px 28px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 24px;
+      }
+
+      .topbar-title {
+        font-size: 15px;
+        font-weight: 600;
+        color: var(--ink-muted);
+        margin: 0;
+        white-space: nowrap;
+      }
+
+      .topbar-actions {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+
+      .btn-secondary {
+        appearance: none;
+        background: var(--surface-muted);
+        color: var(--ink);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 8px 14px;
+        font-family: inherit;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+
+      .content {
+        padding: 28px;
+        max-width: 1120px;
+        width: 100%;
+        margin: 0 auto;
+        display: flex;
+        flex-direction: column;
+        gap: 24px;
+      }
+
+      .hero-card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 24px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .hero-heading {
+        font-family: "AmiriLocal", serif;
+        font-size: clamp(1.6rem, 2.5vw, 2.25rem);
+        font-weight: 700;
+        margin: 0;
+        line-height: 1.3;
+        text-wrap: balance;
+      }
+
+      .hero-sub {
+        color: var(--ink-muted);
+        margin: 0;
+        max-width: 72ch;
+        font-size: 15px;
+      }
+
+      .metrics-row {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 16px;
+      }
+
+      .metric-box {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 16px 18px;
+      }
+
+      .metric-label {
+        font-size: 13px;
+        color: var(--ink-muted);
+        margin: 0 0 6px;
+      }
+
+      .metric-val {
+        font-size: 26px;
+        font-weight: 700;
+        margin: 0;
+        font-variant-numeric: tabular-nums;
+        color: var(--ink);
+      }
+
+      .panel {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 20px;
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+      }
+
+      .panel-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        flex-wrap: wrap;
+      }
+
+      .panel-title {
+        font-size: 18px;
+        font-weight: 700;
+        margin: 0;
+      }
+
+      .search-input {
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--ink);
+        border-radius: 8px;
+        padding: 8px 12px;
+        font-family: inherit;
+        font-size: 14px;
+        min-width: 260px;
+      }
+
+      .table-wrap {
+        overflow-x: auto;
+      }
+
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 14px;
+      }
+
+      th,
+      td {
+        padding: 10px 12px;
+        border-bottom: 1px solid var(--border);
+        text-align: right;
+      }
+
+      th {
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--ink-muted);
+      }
+
+      td.num,
+      th.num {
+        text-align: left;
+        font-variant-numeric: tabular-nums;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+
+      td.mono {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 13px;
+        direction: ltr;
+        text-align: left;
+      }
+
+      .meta-line {
+        font-size: 13px;
+        color: var(--ink-muted);
+      }
+
+      .hidden {
+        display: none;
+      }
+
+      @media (max-width: 900px) {
+        .app-shell {
+          grid-template-columns: 1fr;
+        }
+        .sidebar {
+          border-left: none;
+          border-bottom: 1px solid var(--border);
+        }
+        .nav-list {
+          flex-direction: row;
+          flex-wrap: wrap;
+        }
+        .metrics-row {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar">
+        <div class="brand">
+          <img src="/assets/emblem.jpg" alt="شعار تطبيق رشيد" />
+          <h1 class="brand-title">رَشيد</h1>
+        </div>
+
+        <nav class="nav-list" aria-label="أقسام المعاينة">
+          <button class="nav-btn" data-tab="overview" aria-current="page">نظرة عامة</button>
+          <button class="nav-btn" data-tab="modules">وحدات مساحة العمل</button>
+          <button class="nav-btn" data-tab="files">ملفات Kotlin والمصدر</button>
+          <button class="nav-btn" data-tab="firestore">مخطط Firestore</button>
+        </nav>
+      </aside>
+
+      <div class="main-area">
+        <header class="topbar">
+          <p class="topbar-title">بيئة معاينة المشروع · مشروع أندرويد (Kotlin / Jetpack Compose)</p>
+          <div class="topbar-actions">
+            <button id="themeToggle" class="btn-secondary" type="button">الوضع الليلي</button>
+          </div>
+        </header>
+
+        <main class="content">
+          <section id="tab-overview" class="tab-section">
+            <div class="hero-card">
+              <h2 class="hero-heading">المساعد البحثي الأكاديمي لإعداد الرسائل والأطروحات العلمية</h2>
+              <p class="hero-sub">
+                هذا المستودع يضم الشيفرة المصدرية الأصلية لتطبيق أندرويد بلغة Kotlin وJetpack Compose
+                تحت المسار <span style="font-family: ui-monospace, monospace; direction: ltr; display: inline-block;">app/src/main/java/com/example/</span>.
+                يعمل هذا الخادم المحلي على المنفذ 3000 لعرض بنية المشروع وبياناته الحية دون تعديل ملفات أندرويد.
+              </p>
+              <div class="meta-line" id="runtimeMeta">جارٍ قراءة بيانات المستودع...</div>
+            </div>
+
+            <div class="metrics-row" style="margin-top: 20px;">
+              <div class="metric-box">
+                <p class="metric-label">ملفات Kotlin الرئيسية</p>
+                <p class="metric-val" id="statMainCount">—</p>
+              </div>
+              <div class="metric-box">
+                <p class="metric-label">ملفات الاختبارات</p>
+                <p class="metric-val" id="statTestCount">—</p>
+              </div>
+              <div class="metric-box">
+                <p class="metric-label">مجموعات Firestore</p>
+                <p class="metric-val" id="statCollectionsCount">—</p>
+              </div>
+              <div class="metric-box">
+                <p class="metric-label">الكيانات المعرّفة</p>
+                <p class="metric-val" id="statEntitiesCount">—</p>
+              </div>
+            </div>
+          </section>
+
+          <section id="tab-modules" class="tab-section hidden">
+            <div class="panel">
+              <div class="panel-header">
+                <h2 class="panel-title">وحدات مساحة العمل في WorkspaceShell.kt</h2>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>الوحدة</th>
+                      <th>المعرّف البرمجي</th>
+                      <th>الملف المنفّذ</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr><td>نظرة عامة</td><td class="mono">OVERVIEW</td><td class="mono">WorkspaceModulesPart1.kt</td></tr>
+                    <tr><td>دليل الباحث</td><td class="mono">UNIVERSITY_GUIDE</td><td class="mono">UniversityGuideModule.kt</td></tr>
+                    <tr><td>الهوية المنهجية</td><td class="mono">METHODOLOGY</td><td class="mono">WorkspaceModulesPart1.kt</td></tr>
+                    <tr><td>الخطة العلمية</td><td class="mono">OUTLINE</td><td class="mono">WorkspaceModulesPart1.kt</td></tr>
+                    <tr><td>محرر المتن</td><td class="mono">EDITOR</td><td class="mono">WorkspaceModulesPart2.kt</td></tr>
+                    <tr><td>الهوامش والمراجع</td><td class="mono">FOOTNOTES</td><td class="mono">WorkspaceModulesPart2.kt</td></tr>
+                    <tr><td>المصادر</td><td class="mono">SOURCES</td><td class="mono">WorkspaceModulesPart2.kt</td></tr>
+                    <tr><td>الدراسات السابقة</td><td class="mono">PRIOR_STUDIES</td><td class="mono">WorkspaceModulesPart2.kt</td></tr>
+                    <tr><td>ملاحظات المشرف</td><td class="mono">SUPERVISOR_NOTES</td><td class="mono">WorkspaceModulesPart2.kt</td></tr>
+                    <tr><td>النزاهة والمراجعة</td><td class="mono">INTEGRITY_REVIEW</td><td class="mono">WorkspaceModulesPart2.kt</td></tr>
+                    <tr><td>الإخراج النهائي</td><td class="mono">EXPORT</td><td class="mono">WorkspaceModulesPart2.kt</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <section id="tab-files" class="tab-section hidden">
+            <div class="panel">
+              <div class="panel-header">
+                <h2 class="panel-title">ملفات Kotlin في المشروع</h2>
+                <input
+                  id="fileSearch"
+                  class="search-input"
+                  type="search"
+                  placeholder="تصفية حسب المسار أو اسم الملف..."
+                  aria-label="تصفية ملفات Kotlin"
+                />
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>النطاق</th>
+                      <th>المسار</th>
+                      <th class="num">الأسطر</th>
+                    </tr>
+                  </thead>
+                  <tbody id="filesTableBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <section id="tab-firestore" class="tab-section hidden">
+            <div class="panel">
+              <div class="panel-header">
+                <h2 class="panel-title">مجموعات Firestore من firebase-blueprint.json</h2>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>الكيان</th>
+                      <th>المسار</th>
+                      <th>الوصف</th>
+                    </tr>
+                  </thead>
+                  <tbody id="collectionsTableBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+        </main>
+      </div>
+    </div>
+
+    <script>
+      const navButtons = Array.from(document.querySelectorAll('.nav-btn'));
+      const sections = {
+        overview: document.getElementById('tab-overview'),
+        modules: document.getElementById('tab-modules'),
+        files: document.getElementById('tab-files'),
+        firestore: document.getElementById('tab-firestore')
+      };
+
+      navButtons.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const target = btn.dataset.tab;
+          navButtons.forEach((b) => b.setAttribute('aria-current', b === btn ? 'page' : 'false'));
+          Object.entries(sections).forEach(([key, el]) => {
+            if (key === target) el.classList.remove('hidden');
+            else el.classList.add('hidden');
+          });
+        });
+      });
+
+      const themeToggle = document.getElementById('themeToggle');
+      themeToggle.addEventListener('click', () => {
+        const isDark = document.documentElement.classList.toggle('dark');
+        themeToggle.textContent = isDark ? 'الوضع النهاري' : 'الوضع الليلي';
+      });
+
+      let allFiles = [];
+
+      function renderFiles(query = '') {
+        const tbody = document.getElementById('filesTableBody');
+        const q = query.trim().toLowerCase();
+        const filtered = q
+          ? allFiles.filter((f) => f.path.toLowerCase().includes(q))
+          : allFiles;
+
+        tbody.innerHTML = '';
+        if (filtered.length === 0) {
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          td.colSpan = 3;
+          td.textContent = 'لا توجد ملفات مطابقة للبحث.';
+          tr.appendChild(td);
+          tbody.appendChild(tr);
+          return;
+        }
+
+        filtered.forEach((item) => {
+          const tr = document.createElement('tr');
+          const scopeTd = document.createElement('td');
+          scopeTd.textContent = item.scope;
+          const pathTd = document.createElement('td');
+          pathTd.className = 'mono';
+          pathTd.textContent = item.path;
+          const linesTd = document.createElement('td');
+          linesTd.className = 'num';
+          linesTd.textContent = String(item.lines);
+          tr.append(scopeTd, pathTd, linesTd);
+          tbody.appendChild(tr);
+        });
+      }
+
+      document.getElementById('fileSearch').addEventListener('input', (e) => {
+        renderFiles(e.target.value);
+      });
+
+      async function loadSummary() {
+        try {
+          const res = await fetch('/api/project-summary');
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          const data = await res.json();
+
+          document.getElementById('statMainCount').textContent = String(data.mainKotlinCount);
+          document.getElementById('statTestCount').textContent = String(data.testKotlinCount);
+          document.getElementById('statCollectionsCount').textContent = String(data.collections.length);
+          document.getElementById('statEntitiesCount').textContent = String(data.entities.length);
+          document.getElementById('runtimeMeta').textContent =
+            `${data.appName} · ${data.runtime} · ${data.appDescription}`;
+
+          allFiles = [
+            ...data.mainFiles.map((f) => ({ ...f, scope: 'main' })),
+            ...data.testFiles.map((f) => ({ ...f, scope: 'test' }))
+          ];
+          renderFiles();
+
+          const colBody = document.getElementById('collectionsTableBody');
+          colBody.innerHTML = '';
+          data.collections.forEach((col) => {
+            const tr = document.createElement('tr');
+            const entTd = document.createElement('td');
+            entTd.textContent = col.entity;
+            const pathTd = document.createElement('td');
+            pathTd.className = 'mono';
+            pathTd.textContent = col.path;
+            const descTd = document.createElement('td');
+            descTd.textContent = col.description;
+            tr.append(entTd, pathTd, descTd);
+            colBody.appendChild(tr);
+          });
+        } catch (err) {
+          document.getElementById('runtimeMeta').textContent =
+            'تعذّر تحميل بيانات المشروع: ' + (err && err.message ? err.message : 'خطأ غير معروف');
+        }
+      }
+
+      loadSummary();
+    </script>
+  </body>
+</html>
