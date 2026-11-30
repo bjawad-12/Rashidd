@@ -211,6 +211,16 @@
         "temporalStatus": { "type": "string", "enum": ["IN_FORCE", "AMENDED", "REPEALED", "TRANSITIONAL", "UNKNOWN"] },
         "temporalStatusSource": { "type": "string", "enum": ["manual", "extracted", "auto"] },
         "temporalStatusConfirmed": { "type": "boolean" },
+        "madhhab": { "type": "string", "enum": ["MALIKI", "HANAFI", "SHAFI_I", "HANBALI", "IMAMI_TWELVER", "COMPARATIVE", "UNSPECIFIED"] },
+        "madhhabConfirmed": { "type": "boolean" },
+        "authorSchool": { "type": "string", "enum": ["MALIKI", "HANAFI", "SHAFI_I", "HANBALI", "IMAMI_TWELVER", "COMPARATIVE", "UNSPECIFIED"] },
+        "workGenre": { "type": "string", "enum": ["FIQH_MANUAL", "USUL", "HADITH_COLLECTION", "HADITH_COMMENTARY", "TAFSIR", "LEXICON", "QAWAID", "KHILAF", "CONTEMPORARY_STUDY", "OTHER"] },
+        "editionName": { "type": "string" },
+        "editionYear": { "type": "string" },
+        "editorName": { "type": "string" },
+        "publisherName": { "type": "string" },
+        "volumeCount": { "type": "string" },
+        "numberingSystem": { "type": "string", "enum": ["PAGE", "SECTION", "CHAPTER", "HADITH_NUMBER", "VERSE", "OTHER", "UNKNOWN"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -513,6 +523,39 @@
         "acceptedPassageIds", "rejectedPassageIds", "hasSufficientEvidence",
         "createdAt", "updatedAt"
       ]
+    },
+    "IslamicAnalysisSession": {
+      "title": "IslamicAnalysisSession",
+      "description": "Islamic Studies and Fiqh Research Engine analysis session, completely separate from Tunisian legal engine, preserving madhhab attribution, commentary separation, hadith integrity, and heritage edition verification.",
+      "type": "object",
+      "properties": {
+        "analysisId": { "type": "string" },
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "researchQuestion": { "type": "string" },
+        "madhhabFilters": { "type": "array" },
+        "workGenreFilter": { "type": "string" },
+        "hiddenLabels": { "type": "array" },
+        "appliedSources": { "type": "array" },
+        "madhhabPositions": { "type": "array" },
+        "disagreements": { "type": "array" },
+        "analysisNarrative": { "type": "string" },
+        "claims": { "type": "array" },
+        "uncertainties": { "type": "array" },
+        "missingEvidence": { "type": "array" },
+        "acceptedPassageIds": { "type": "array" },
+        "rejectedPassageIds": { "type": "array" },
+        "hasSufficientEvidence": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "analysisId", "userId", "projectId", "researchQuestion",
+        "madhhabFilters", "hiddenLabels", "appliedSources", "madhhabPositions",
+        "disagreements", "analysisNarrative", "claims", "uncertainties",
+        "missingEvidence", "acceptedPassageIds", "rejectedPassageIds",
+        "hasSufficientEvidence", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -563,6 +606,10 @@
     "/users/{userId}/projects/{projectId}/legal_analyses/{analysisId}": {
       "schema": { "$ref": "#/entities/LegalAnalysisSession" },
       "description": "Tunisian Legal Research Engine analysis sessions with strict distinction between legal text, judicial interpretation, doctrinal opinion, researcher reasoning, and AI analysis."
+    },
+    "/users/{userId}/projects/{projectId}/islamic_analyses/{analysisId}": {
+      "schema": { "$ref": "#/entities/IslamicAnalysisSession" },
+      "description": "Islamic Studies and Fiqh Research Engine analysis sessions, strictly isolated from legal analyses."
     },
     "/users/{userId}/projects/{projectId}/supervisor_notes/{noteId}": {
       "schema": { "$ref": "#/entities/SupervisorNote" },

@@ -6,6 +6,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ai.ExtractedSourceMetadata
+import com.example.data.ai.IslamicAnalysisResult
 import com.example.data.ai.LegalAnalysisResult
 import com.example.data.ai.ParagraphSuggestionResult
 import com.example.data.ai.ProblematicReviewResult
@@ -45,6 +46,13 @@ import com.example.domain.model.GuideConflictDetector
 import com.example.domain.model.GuideExtractionStatus
 import com.example.domain.model.GuideRuleCategory
 import com.example.domain.model.GuideScope
+import com.example.domain.model.HeritageNumberingSystem
+import com.example.domain.model.IslamicAnalysisSession
+import com.example.domain.model.IslamicMadhhab
+import com.example.domain.model.IslamicPassageLabel
+import com.example.domain.model.IslamicResearchEngine
+import com.example.domain.model.IslamicRetrievedHit
+import com.example.domain.model.IslamicWorkGenre
 import com.example.domain.model.LegalAnalysisSession
 import com.example.domain.model.LegalRetrievedHit
 import com.example.domain.model.LegalSourceClass
@@ -411,6 +419,41 @@ class WorkspaceViewModel(
 
     private val _isSearchingLegal = MutableStateFlow(false)
     val isSearchingLegal: StateFlow<Boolean> = _isSearchingLegal.asStateFlow()
+
+    // --- Prompt 6: Islamic Studies & Fiqh Research Engine (SEPARATE from Tunisian Legal Engine) ---
+
+    val islamicAnalysesState: StateFlow<UiState<List<IslamicAnalysisSession>>> =
+        repository.observeIslamicAnalyses(currentUserId, projectId)
+            .asUiStateFlow(viewModelScope, TAG, "تعذّر تحميل سجل تحليلات العلوم الإسلامية.")
+
+    private val _selectedMadhhabFilters = MutableStateFlow<Set<IslamicMadhhab>>(emptySet())
+    val selectedMadhhabFilters: StateFlow<Set<IslamicMadhhab>> = _selectedMadhhabFilters.asStateFlow()
+
+    private val _selectedWorkGenreFilter = MutableStateFlow<IslamicWorkGenre?>(null)
+    val selectedWorkGenreFilter: StateFlow<IslamicWorkGenre?> = _selectedWorkGenreFilter.asStateFlow()
+
+    private val _visibleIslamicLabels = MutableStateFlow(IslamicPassageLabel.entries.toSet())
+    val visibleIslamicLabels: StateFlow<Set<IslamicPassageLabel>> = _visibleIslamicLabels.asStateFlow()
+
+    private val _lastIslamicQuestion = MutableStateFlow("")
+    val lastIslamicQuestion: StateFlow<String> = _lastIslamicQuestion.asStateFlow()
+
+    private val _islamicRetrievedHits = MutableStateFlow<List<IslamicRetrievedHit>>(emptyList())
+    val islamicRetrievedHits: StateFlow<List<IslamicRetrievedHit>> = _islamicRetrievedHits.asStateFlow()
+
+    private val _islamicAcceptedPassageIds = MutableStateFlow<Set<String>>(emptySet())
+    val islamicAcceptedPassageIds: StateFlow<Set<String>> = _islamicAcceptedPassageIds.asStateFlow()
+
+    private val _islamicRejectedPassageIds = MutableStateFlow<Set<String>>(emptySet())
+    val islamicRejectedPassageIds: StateFlow<Set<String>> = _islamicRejectedPassageIds.asStateFlow()
+
+    private val _islamicAnalysisState =
+        MutableStateFlow<AiActionState<IslamicAnalysisResult>>(AiActionState.Idle)
+    val islamicAnalysisState: StateFlow<AiActionState<IslamicAnalysisResult>> =
+        _islamicAnalysisState.asStateFlow()
+
+    private val _isSearchingIslamic = MutableStateFlow(false)
+    val isSearchingIslamic: StateFlow<Boolean> = _isSearchingIslamic.asStateFlow()
 
     fun clearFeedback() {
         _message.value = null
@@ -2318,6 +2361,237 @@ class WorkspaceViewModel(
                     message = aiErr?.userMessage
                         ?: err.localizedMessage
                         ?: "تعذّر إجراء التحليل القانوني التونسي عبر Gemini.",
+                    category = aiErr?.category
+                )
+            }
+        }
+    }
+
+    // --- Prompt 6: Islamic Studies & Fiqh Research Engine Actions (SEPARATE from Tunisian Legal Engine) ---
+
+    fun assignIslamicSourceMetadata(
+        source: SourceRecord,
+        madhhab: IslamicMadhhab?,
+        madhhabConfirmed: Boolean,
+        authorSchool: IslamicMadhhab? = null,
+        workGenre: IslamicWorkGenre? = null,
+        editionName: String? = null,
+        editionYear: String? = null,
+        editorName: String? = null,
+        publisherName: String? = null,
+        volumeCount: String? = null,
+        numberingSystem: HeritageNumberingSystem? = null
+    ) {
+        if (!source.supportsIslamicClassification()) {
+            _error.value = "التصنيف الشرعي والتراثي متاح للمصادر الإسلامية فقط (فقه وأصول، تراث إسلامي، حديث وتفسير)."
+            return
+        }
+        val sid = source.resolvedSourceId()
+        if (sid.isBlank()) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.assignIslamicSourceMetadata(
+                userId = currentUserId,
+                projectId = projectId,
+                sourceId = sid,
+                madhhab = madhhab,
+                madhhabConfirmed = madhhabConfirmed,
+                authorSchool = authorSchool,
+                workGenre = workGenre,
+                editionName = editionName,
+                editionYear = editionYear,
+                editorName = editorName,
+                publisherName = publisherName,
+                volumeCount = volumeCount,
+                numberingSystem = numberingSystem
+            ).onSuccess {
+                _message.value = "تم تحديث التصنيف الشرعي وبيانات الطبعة للمصدر: ${source.title}"
+            }.onFailure { err ->
+                _error.value = err.localizedMessage ?: "تعذّر تحديث التصنيف الشرعي للمصدر."
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun toggleMadhhabFilter(madhhab: IslamicMadhhab) {
+        val current = _selectedMadhhabFilters.value
+        _selectedMadhhabFilters.value = if (madhhab in current) current - madhhab else current + madhhab
+    }
+
+    fun clearMadhhabFilters() {
+        _selectedMadhhabFilters.value = emptySet()
+    }
+
+    fun setIslamicWorkGenreFilter(genre: IslamicWorkGenre?) {
+        _selectedWorkGenreFilter.value = genre
+    }
+
+    fun toggleIslamicPassageLabel(label: IslamicPassageLabel) {
+        val current = _visibleIslamicLabels.value
+        _visibleIslamicLabels.value = if (label in current) current - label else current + label
+    }
+
+    fun searchIslamicSources(
+        query: String,
+        backend: SearchBackend = SearchBackend.KEYWORD,
+        overridePassages: List<SourcePassage>? = null,
+        overrideSources: List<SourceRecord>? = null
+    ) {
+        val cleanQuery = query.trim()
+        _lastIslamicQuestion.value = cleanQuery
+        _islamicAcceptedPassageIds.value = emptySet()
+        _islamicRejectedPassageIds.value = emptySet()
+        _islamicAnalysisState.value = AiActionState.Idle
+
+        if (cleanQuery.isEmpty()) {
+            _islamicRetrievedHits.value = emptyList()
+            _error.value = "يرجى إدخال المسألة الشرعية أو كلمات البحث."
+            return
+        }
+
+        viewModelScope.launch {
+            _isSearchingIslamic.value = true
+            try {
+                val basePassages = overridePassages
+                    ?: (projectPassagesState.value as? UiState.Success)?.data.orEmpty()
+                val sourcesList = overrideSources
+                    ?: (sourceRecordsState.value as? UiState.Success)?.data.orEmpty()
+                val sourcesById = sourcesList.associateBy { it.resolvedSourceId() }
+
+                val rawHits = when (backend) {
+                    SearchBackend.EXACT_TEXT -> ResearchPassageEngine.searchExactText(
+                        query = cleanQuery,
+                        passages = basePassages,
+                        limit = 60
+                    )
+                    SearchBackend.KEYWORD -> ResearchPassageEngine.searchByKeywords(
+                        query = cleanQuery,
+                        passages = basePassages,
+                        limit = 60
+                    )
+                    SearchBackend.SEMANTIC -> {
+                        val emb = aiService.generateTextEmbedding(cleanQuery)
+                        if (emb.isSuccess) {
+                            ResearchPassageEngine.searchSemanticWithVector(
+                                queryVector = emb.getOrThrow(),
+                                passages = basePassages,
+                                limit = 60
+                            )
+                        } else {
+                            _error.value = (emb.exceptionOrNull() as? RasheedAiException)?.userMessage
+                                ?: emb.exceptionOrNull()?.localizedMessage
+                                ?: "البحث الدلالي يتطلب إعدادات Firebase الحقيقية."
+                            emptyList()
+                        }
+                    }
+                }
+
+                _islamicRetrievedHits.value = IslamicResearchEngine.filterAndInspectIslamicHits(
+                    hits = rawHits,
+                    sourcesById = sourcesById,
+                    madhhabFilters = _selectedMadhhabFilters.value,
+                    workGenreFilter = _selectedWorkGenreFilter.value,
+                    visibleLabels = _visibleIslamicLabels.value
+                )
+            } finally {
+                _isSearchingIslamic.value = false
+            }
+        }
+    }
+
+    fun acceptIslamicPassage(passageId: String) {
+        if (passageId.isBlank()) return
+        _islamicAcceptedPassageIds.value = _islamicAcceptedPassageIds.value + passageId
+        _islamicRejectedPassageIds.value = _islamicRejectedPassageIds.value - passageId
+    }
+
+    fun rejectIslamicPassage(passageId: String) {
+        if (passageId.isBlank()) return
+        _islamicRejectedPassageIds.value = _islamicRejectedPassageIds.value + passageId
+        _islamicAcceptedPassageIds.value = _islamicAcceptedPassageIds.value - passageId
+    }
+
+    fun clearIslamicPassageDecision(passageId: String) {
+        if (passageId.isBlank()) return
+        _islamicAcceptedPassageIds.value = _islamicAcceptedPassageIds.value - passageId
+        _islamicRejectedPassageIds.value = _islamicRejectedPassageIds.value - passageId
+    }
+
+    fun runIslamicAnalysis(
+        project: ResearchProject,
+        question: String = _lastIslamicQuestion.value,
+        overrideHits: List<IslamicRetrievedHit>? = null,
+        overrideSources: List<SourceRecord>? = null
+    ) {
+        val cleanQuestion = question.trim().ifBlank { _lastIslamicQuestion.value.trim() }
+        if (cleanQuestion.isEmpty()) {
+            _islamicAnalysisState.value = AiActionState.Error("يرجى كتابة المسألة الشرعية أو الفقهية قبل طلب التحليل.")
+            return
+        }
+
+        val allHits = (overrideHits ?: _islamicRetrievedHits.value)
+            .filter { IslamicResearchEngine.isIslamicSource(it.source) }
+        val retrievedIds = allHits.map { it.hit.passage.resolvedPassageId() }.toSet()
+        val rejected = _islamicRejectedPassageIds.value.intersect(retrievedIds)
+        val explicitAccepted = _islamicAcceptedPassageIds.value.intersect(retrievedIds) - rejected
+
+        val activeHits = if (explicitAccepted.isNotEmpty()) {
+            allHits.filter { it.hit.passage.resolvedPassageId() in explicitAccepted }
+        } else {
+            allHits.filter { it.hit.passage.resolvedPassageId() !in rejected }
+        }
+
+        val sourcesList = overrideSources
+            ?: (sourceRecordsState.value as? UiState.Success)?.data.orEmpty()
+        val researcherNotes = IslamicResearchEngine.buildResearcherNoteClaims(sourcesList, cleanQuestion)
+
+        viewModelScope.launch {
+            _islamicAnalysisState.value = AiActionState.Loading
+            aiService.analyzeIslamicResearchQuestion(
+                project = project,
+                researchQuestion = cleanQuestion,
+                islamicHits = activeHits,
+                researcherNotes = researcherNotes
+            ).onSuccess { result ->
+                val allLabels = IslamicPassageLabel.entries.toSet()
+                val hiddenLabels = (allLabels - _visibleIslamicLabels.value).map { it.name }
+                val session = IslamicAnalysisSession(
+                    userId = currentUserId,
+                    projectId = projectId,
+                    researchQuestion = cleanQuestion,
+                    madhhabFilters = _selectedMadhhabFilters.value.map { it.name },
+                    workGenreFilter = _selectedWorkGenreFilter.value?.name,
+                    hiddenLabels = hiddenLabels,
+                    appliedSources = result.appliedSources,
+                    madhhabPositions = result.madhhabPositions,
+                    disagreements = result.disagreements,
+                    analysisNarrative = result.analysisNarrative,
+                    claims = result.claims,
+                    uncertainties = result.uncertainties,
+                    missingEvidence = result.missingEvidence,
+                    acceptedPassageIds = activeHits.map { it.hit.passage.resolvedPassageId() }.distinct(),
+                    rejectedPassageIds = rejected.toList(),
+                    hasSufficientEvidence = result.hasSufficientEvidence
+                )
+                val saveRes = repository.saveIslamicAnalysis(currentUserId, projectId, session)
+                val savedId = saveRes.getOrNull()
+                val saveWarning = saveRes.exceptionOrNull()?.let { err ->
+                    "تم عرض التحليل الفقهي، لكن تعذّر حفظ الجلسة (${err.localizedMessage ?: "خطأ في الحفظ"})."
+                }
+                if (saveWarning != null) {
+                    _error.value = saveWarning
+                }
+                _islamicAnalysisState.value = AiActionState.Success(
+                    data = result,
+                    logId = savedId,
+                    logWarning = saveWarning
+                )
+            }.onFailure { err ->
+                val aiErr = err as? RasheedAiException
+                _islamicAnalysisState.value = AiActionState.Error(
+                    message = aiErr?.userMessage
+                        ?: err.localizedMessage
+                        ?: "تعذّر إجراء التحليل الفقهي عبر Gemini.",
                     category = aiErr?.category
                 )
             }

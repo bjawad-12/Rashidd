@@ -1594,6 +1594,338 @@ test("Prompt 5 Temporal status immutability blocks silent/unconfirmed overwrites
   );
 });
 
+test("Prompt 6 SourceRecord Islamic madhhab, workGenre, and heritage edition fields persist, filter, and reject non-Islamic sourceTypes", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  const projRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("projects")
+    .doc("proj_islamic_1");
+  await assertSucceeds(projRef.set(validProjectPayload(ALICE_UID)));
+
+  // 1. Create FIQH_USUL source with MALIKI madhhab and complete heritage edition metadata
+  const malikiRef = projRef.collection("sources").doc("src_maliki_1");
+  await assertSucceeds(
+    malikiRef.set({
+      userId: ALICE_UID,
+      projectId: "proj_islamic_1",
+      sourceId: "src_maliki_1",
+      discoveryMethod: "UPLOADED_FILE",
+      sourceRole: "PRIMARY_SOURCE",
+      author: "ابن رشد الحفيد",
+      title: "بداية المجتهد ونهاية المقتصد",
+      pageCount: 250,
+      sourceType: "FIQH_USUL",
+      language: "العربية",
+      verificationStatus: "verified",
+      extractionStatus: "extracted",
+      hasOcrPages: false,
+      collections: ["الفقه المالكي"],
+      tags: ["البيوع"],
+      fieldOrigins: {},
+      madhhab: "MALIKI",
+      madhhabConfirmed: true,
+      authorSchool: "MALIKI",
+      workGenre: "KHILAF",
+      editionName: "الطبعة المحققة الأولى",
+      editionYear: "2015",
+      editorName: "د. عبد الله التركي",
+      publisherName: "دار الرسالة",
+      volumeCount: "4",
+      numberingSystem: "PAGE",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 2. Update heritage edition fields on existing Islamic SourceRecord succeeds (verifies < 1000 expressions)
+  await assertSucceeds(
+    malikiRef.update({
+      editionName: "الطبعة الثانية المنقحة",
+      numberingSystem: "SECTION",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // 3. Filter sources by madhhab
+  const qSnap = await assertSucceeds(
+    projRef.collection("sources").where("madhhab", "==", "MALIKI").get()
+  );
+  if (qSnap.size !== 1 || qSnap.docs[0].id !== "src_maliki_1") {
+    throw new Error(`Expected 1 MALIKI doc, got ${qSnap.size}`);
+  }
+
+  // 4. Reject madhhab field on non-Islamic sourceType (LEGISLATION)
+  await assertFails(
+    projRef.collection("sources").doc("src_bad_islamic").set({
+      userId: ALICE_UID,
+      projectId: "proj_islamic_1",
+      sourceId: "src_bad_islamic",
+      discoveryMethod: "MANUAL_ENTRY",
+      sourceRole: "PRIMARY_SOURCE",
+      author: "المشرع",
+      title: "مجلة مدنية",
+      pageCount: 10,
+      sourceType: "LEGISLATION",
+      language: "العربية",
+      verificationStatus: "verified",
+      extractionStatus: "not_applicable",
+      hasOcrPages: false,
+      collections: [],
+      tags: [],
+      fieldOrigins: {},
+      madhhab: "MALIKI",
+      madhhabConfirmed: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
+test("Prompt 6 islamic_analyses subcollection enforces project existence, owner CRUD, and cross-user isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // Orphaned islamic_analyses write without parent project MUST FAIL
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("projects")
+      .doc("missing_proj")
+      .collection("islamic_analyses")
+      .doc("ia_orphan")
+      .set({
+        analysisId: "ia_orphan",
+        userId: ALICE_UID,
+        projectId: "missing_proj",
+        researchQuestion: "ما حكم بيع الغرر؟",
+        madhhabFilters: [],
+        hiddenLabels: [],
+        appliedSources: [],
+        madhhabPositions: [],
+        disagreements: [],
+        analysisNarrative: "نص",
+        claims: [],
+        uncertainties: [],
+        missingEvidence: [],
+        acceptedPassageIds: [],
+        rejectedPassageIds: [],
+        hasSufficientEvidence: false,
+        createdAt: now,
+        updatedAt: now,
+      })
+  );
+
+  const projRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("projects")
+    .doc("proj_islamic_2");
+  await assertSucceeds(projRef.set(validProjectPayload(ALICE_UID)));
+
+  const iaRef = projRef.collection("islamic_analyses").doc("ia_1");
+  await assertSucceeds(
+    iaRef.set({
+      analysisId: "ia_1",
+      userId: ALICE_UID,
+      projectId: "proj_islamic_2",
+      researchQuestion: "ما حكم بيع المعدوم في الفقه المالكي والحنفي؟",
+      madhhabFilters: ["MALIKI", "HANAFI"],
+      workGenreFilter: "FIQH_MANUAL",
+      hiddenLabels: ["TAHQIQ_NOTE"],
+      appliedSources: [
+        {
+          passageId: "psg_maliki_1",
+          sourceId: "src_maliki_1",
+          documentTitle: "المدونة",
+          pageNumber: 12,
+          pageDisplayLabel: "ص 12",
+          pageVerificationRequired: false,
+          madhhab: "MALIKI",
+          workGenre: "FIQH_MANUAL",
+          sourceLabel: "MATN",
+          editionSummary: "دار الكتب العلمية",
+          relevance: "أصل المسألة في المذهب",
+        },
+      ],
+      madhhabPositions: [
+        {
+          madhhab: "MALIKI",
+          scholarOrSource: "الإمام مالك — المدونة",
+          positionText: "لا يجوز بيع الغرر الفاحش.",
+          isScholarPersonalPosition: false,
+          supportingPassageIds: ["psg_maliki_1"],
+        },
+      ],
+      disagreements: [],
+      analysisNarrative: "تحرير المسألة بناء على النصوص المالكية والحنفية.",
+      claims: [
+        {
+          claimText: "نهى المالكية عن بيع الغرر الفاحش.",
+          claimType: "MADHHAB",
+          madhhabAttribution: "MALIKI",
+          passageIds: ["psg_maliki_1"],
+          supportingPassageIds: ["psg_maliki_1"],
+          conflictingPassageIds: [],
+          confidence: "HIGH",
+          attributionNote: "",
+        },
+      ],
+      uncertainties: [],
+      missingEvidence: [],
+      acceptedPassageIds: ["psg_maliki_1"],
+      rejectedPassageIds: [],
+      hasSufficientEvidence: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(iaRef.get());
+  await assertSucceeds(projRef.collection("islamic_analyses").get());
+
+  // Cross-user isolation: Bob cannot read, list, create, update, or delete Alice's islamic_analyses
+  const bobAliceProj = bobDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("projects")
+    .doc("proj_islamic_2");
+
+  await assertFails(bobAliceProj.collection("islamic_analyses").doc("ia_1").get());
+  await assertFails(bobAliceProj.collection("islamic_analyses").get());
+  await assertFails(
+    bobAliceProj.collection("islamic_analyses").doc("ia_bob").set({
+      analysisId: "ia_bob",
+      userId: ALICE_UID,
+      projectId: "proj_islamic_2",
+      researchQuestion: "حقن غير مصرح",
+      madhhabFilters: [],
+      hiddenLabels: [],
+      appliedSources: [],
+      madhhabPositions: [],
+      disagreements: [],
+      analysisNarrative: "غير مصرح",
+      claims: [],
+      uncertainties: [],
+      missingEvidence: [],
+      acceptedPassageIds: [],
+      rejectedPassageIds: [],
+      hasSufficientEvidence: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    bobAliceProj.collection("islamic_analyses").doc("ia_1").update({
+      acceptedPassageIds: [],
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertFails(bobAliceProj.collection("islamic_analyses").doc("ia_1").delete());
+});
+
+test("Prompt 6 Cross-engine isolation blocks legalSourceClass on Islamic sources and Islamic fields on legal sources", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  const projRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("projects")
+    .doc("proj_isolation");
+  await assertSucceeds(projRef.set(validProjectPayload(ALICE_UID)));
+
+  // 1. Valid Islamic source (FIQH_USUL)
+  const islamicRef = projRef.collection("sources").doc("src_iso_islamic");
+  await assertSucceeds(
+    islamicRef.set({
+      userId: ALICE_UID,
+      projectId: "proj_isolation",
+      sourceId: "src_iso_islamic",
+      discoveryMethod: "UPLOADED_FILE",
+      sourceRole: "PRIMARY_SOURCE",
+      author: "النووي",
+      title: "المجموع شرح المهذب",
+      pageCount: 100,
+      sourceType: "FIQH_USUL",
+      language: "العربية",
+      verificationStatus: "verified",
+      extractionStatus: "extracted",
+      hasOcrPages: false,
+      collections: [],
+      tags: [],
+      fieldOrigins: {},
+      madhhab: "SHAFI_I",
+      madhhabConfirmed: true,
+      workGenre: "FIQH_MANUAL",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Updating Islamic source with legalSourceClass MUST FAIL
+  await assertFails(
+    islamicRef.update({
+      legalSourceClass: "OFFICIAL_LEGISLATION",
+      legalSourceClassConfirmed: true,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // 2. Valid Legal source (LEGISLATION)
+  const legalRef = projRef.collection("sources").doc("src_iso_legal");
+  await assertSucceeds(
+    legalRef.set({
+      userId: ALICE_UID,
+      projectId: "proj_isolation",
+      sourceId: "src_iso_legal",
+      discoveryMethod: "UPLOADED_FILE",
+      sourceRole: "PRIMARY_SOURCE",
+      author: "الجمهورية التونسية",
+      title: "مجلة الأحوال الشخصية",
+      pageCount: 80,
+      sourceType: "LEGISLATION",
+      language: "العربية",
+      verificationStatus: "verified",
+      extractionStatus: "extracted",
+      hasOcrPages: false,
+      collections: [],
+      tags: [],
+      fieldOrigins: {},
+      legalSourceClass: "OFFICIAL_LEGISLATION",
+      legalSourceClassConfirmed: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Updating Legal source with madhhab or workGenre or numberingSystem MUST FAIL
+  await assertFails(
+    legalRef.update({
+      madhhab: "MALIKI",
+      madhhabConfirmed: true,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertFails(
+    legalRef.update({
+      workGenre: "FIQH_MANUAL",
+      updatedAt: new Date(Date.now() - 350),
+    })
+  );
+  await assertFails(
+    legalRef.update({
+      numberingSystem: "HADITH_NUMBER",
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+});
+
+
 
 
 

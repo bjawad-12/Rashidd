@@ -21,6 +21,10 @@ import com.example.domain.model.GuideExtractionStatus
 import com.example.domain.model.GuideRuleCategory
 import com.example.domain.model.GuideScope
 import com.example.domain.model.ArabicTextNormalizer
+import com.example.domain.model.HeritageNumberingSystem
+import com.example.domain.model.IslamicAnalysisSession
+import com.example.domain.model.IslamicMadhhab
+import com.example.domain.model.IslamicWorkGenre
 import com.example.domain.model.LegalAnalysisSession
 import com.example.domain.model.LegalSourceClass
 import com.example.domain.model.LegalTemporalStatus
@@ -1445,6 +1449,22 @@ open class ResearchRepository(
                 map["temporalStatusSource"] = record.temporalStatusSource?.trim()?.takeIf { it.isNotEmpty() } ?: "manual"
                 map["temporalStatusConfirmed"] = record.temporalStatusConfirmed
             }
+            if (record.supportsIslamicClassification()) {
+                record.madhhabEnum()?.let { m ->
+                    map["madhhab"] = m.name
+                    map["madhhabConfirmed"] = record.madhhabConfirmed
+                }
+                record.authorSchoolEnum()?.let { s -> map["authorSchool"] = s.name }
+                record.workGenreEnum()?.let { g -> map["workGenre"] = g.name }
+                record.editionName?.trim()?.takeIf { it.isNotEmpty() }?.let { map["editionName"] = it.take(200) }
+                record.editionYear?.trim()?.takeIf { it.isNotEmpty() }?.let { map["editionYear"] = it.take(40) }
+                record.editorName?.trim()?.takeIf { it.isNotEmpty() }?.let { map["editorName"] = it.take(200) }
+                record.publisherName?.trim()?.takeIf { it.isNotEmpty() }?.let { map["publisherName"] = it.take(200) }
+                record.volumeCount?.trim()?.takeIf { it.isNotEmpty() }?.let { map["volumeCount"] = it.take(40) }
+                record.numberingSystem?.trim()?.takeIf { it.isNotEmpty() }?.let { ns ->
+                    map["numberingSystem"] = HeritageNumberingSystem.fromRaw(ns).name
+                }
+            }
             map["createdAt"] = FieldValue.serverTimestamp()
         }
         return map.filterValues { it != null }.mapValues { it.value!! }
@@ -1620,6 +1640,184 @@ open class ResearchRepository(
             }
             session.temporalStatusFilter?.trim()?.takeIf { it.isNotEmpty() }?.let {
                 payload["temporalStatusFilter"] = it.take(40)
+            }
+
+            ref.set(payload).await()
+            Result.success(resolvedId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- 5E. Prompt 6 Islamic Studies & Fiqh Research Engine ---
+
+    open suspend fun assignIslamicSourceMetadata(
+        userId: String,
+        projectId: String,
+        sourceId: String,
+        madhhab: IslamicMadhhab?,
+        madhhabConfirmed: Boolean,
+        authorSchool: IslamicMadhhab? = null,
+        workGenre: IslamicWorkGenre? = null,
+        editionName: String? = null,
+        editionYear: String? = null,
+        editorName: String? = null,
+        publisherName: String? = null,
+        volumeCount: String? = null,
+        numberingSystem: HeritageNumberingSystem? = null
+    ): Result<Unit> {
+        val path = "users/$userId/projects/$projectId/sources/$sourceId"
+        return try {
+            val uid = requireUserId(userId)
+            require(sourceId.isNotBlank())
+            val updates = mutableMapOf<String, Any>(
+                "madhhabConfirmed" to (madhhab != null && madhhabConfirmed),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            updates["madhhab"] = madhhab?.name ?: FieldValue.delete()
+            updates["authorSchool"] = authorSchool?.name ?: FieldValue.delete()
+            updates["workGenre"] = workGenre?.name ?: FieldValue.delete()
+            updates["editionName"] = editionName?.trim()?.takeIf { it.isNotEmpty() }?.take(200) ?: FieldValue.delete()
+            updates["editionYear"] = editionYear?.trim()?.takeIf { it.isNotEmpty() }?.take(40) ?: FieldValue.delete()
+            updates["editorName"] = editorName?.trim()?.takeIf { it.isNotEmpty() }?.take(200) ?: FieldValue.delete()
+            updates["publisherName"] = publisherName?.trim()?.takeIf { it.isNotEmpty() }?.take(200) ?: FieldValue.delete()
+            updates["volumeCount"] = volumeCount?.trim()?.takeIf { it.isNotEmpty() }?.take(40) ?: FieldValue.delete()
+            updates["numberingSystem"] = numberingSystem?.name ?: FieldValue.delete()
+
+            db.collection("users").document(uid)
+                .collection("projects").document(projectId)
+                .collection("sources").document(sourceId)
+                .update(updates)
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    open fun observeIslamicAnalyses(userId: String, projectId: String): Flow<List<IslamicAnalysisSession>> {
+        if (userId.isBlank() || projectId.isBlank()) {
+            return flowOf(emptyList())
+        }
+        val path = "users/$userId/projects/$projectId/islamic_analyses"
+        return safeSnapshotFlow(
+            uid = userId,
+            path = path,
+            opType = OperationType.LIST,
+            upstream = db.collection("users").document(userId)
+                .collection("projects").document(projectId)
+                .collection("islamic_analyses")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        IslamicAnalysisSession::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.createdAt?.seconds ?: 0L }
+                }
+        )
+    }
+
+    open suspend fun saveIslamicAnalysis(
+        userId: String,
+        projectId: String,
+        session: IslamicAnalysisSession
+    ): Result<String> {
+        val resolvedId = session.resolvedAnalysisId().ifBlank {
+            db.collection("users").document(userId)
+                .collection("projects").document(projectId)
+                .collection("islamic_analyses").document().id
+        }
+        val path = "users/$userId/projects/$projectId/islamic_analyses/$resolvedId"
+        return try {
+            val uid = requireUserId(userId)
+            val cleanQuestion = session.researchQuestion.trim().take(2000)
+            require(cleanQuestion.isNotEmpty()) { "السؤال الفقهي أو الشرعي لا يمكن أن يكون فارغاً." }
+
+            val ref = db.collection("users").document(uid)
+                .collection("projects").document(projectId)
+                .collection("islamic_analyses").document(resolvedId)
+
+            val appliedPayload = session.appliedSources.take(40).map { a ->
+                mutableMapOf<String, Any>(
+                    "passageId" to a.passageId.take(128),
+                    "sourceId" to a.sourceId.take(128),
+                    "documentTitle" to a.documentTitle.take(300),
+                    "pageDisplayLabel" to a.pageDisplayLabel.take(200),
+                    "pageVerificationRequired" to a.pageVerificationRequired,
+                    "madhhab" to a.madhhab.take(40),
+                    "workGenre" to a.workGenre.take(40),
+                    "sourceLabel" to a.sourceLabel.take(40),
+                    "editionSummary" to a.editionSummary.take(400),
+                    "relevance" to a.relevance.take(400)
+                ).apply {
+                    a.pageNumber?.let { put("pageNumber", it.coerceAtLeast(1L)) }
+                    a.authorSchool?.let { put("authorSchool", it.take(40)) }
+                }
+            }
+            val positionsPayload = session.madhhabPositions.take(40).map { p ->
+                mapOf(
+                    "madhhab" to p.madhhab.take(40),
+                    "scholarOrSource" to p.scholarOrSource.take(200),
+                    "positionText" to p.positionText.take(1000),
+                    "isScholarPersonalPosition" to p.isScholarPersonalPosition,
+                    "supportingPassageIds" to p.supportingPassageIds.take(20).map { it.take(128) }
+                )
+            }
+            val disagreementsPayload = session.disagreements.take(30).map { d ->
+                mapOf(
+                    "issue" to d.issue.take(400),
+                    "scope" to d.scope.take(30),
+                    "positions" to d.positions.take(12).map { it.take(500) },
+                    "passageIds" to d.passageIds.take(20).map { it.take(128) }
+                )
+            }
+            val claimsPayload = session.claims.take(50).map { c ->
+                mapOf(
+                    "claimText" to c.claimText.take(1200),
+                    "claimType" to c.claimType.take(40),
+                    "madhhabAttribution" to c.madhhabAttribution.take(40),
+                    "passageIds" to c.passageIds.take(20).map { it.take(128) },
+                    "supportingPassageIds" to c.supportingPassageIds.take(20).map { it.take(128) },
+                    "conflictingPassageIds" to c.conflictingPassageIds.take(20).map { it.take(128) },
+                    "confidence" to c.confidence.take(20),
+                    "attributionNote" to c.attributionNote.take(400)
+                )
+            }
+            val uncertaintiesPayload = session.uncertainties.take(30).map { u ->
+                mapOf("issue" to u.issue.take(400), "reason" to u.reason.take(800))
+            }
+            val missingPayload = session.missingEvidence.take(30).map { m ->
+                mapOf("issue" to m.issue.take(400), "suggestion" to m.suggestion.take(800))
+            }
+
+            val payload = mutableMapOf<String, Any>(
+                "analysisId" to resolvedId,
+                "userId" to uid,
+                "projectId" to projectId,
+                "researchQuestion" to cleanQuestion,
+                "madhhabFilters" to session.madhhabFilters.take(10).map { it.take(40) },
+                "hiddenLabels" to session.hiddenLabels.take(10).map { it.take(40) },
+                "appliedSources" to appliedPayload,
+                "madhhabPositions" to positionsPayload,
+                "disagreements" to disagreementsPayload,
+                "analysisNarrative" to session.analysisNarrative.take(30000),
+                "claims" to claimsPayload,
+                "uncertainties" to uncertaintiesPayload,
+                "missingEvidence" to missingPayload,
+                "acceptedPassageIds" to session.acceptedPassageIds.distinct().take(100),
+                "rejectedPassageIds" to session.rejectedPassageIds.distinct().take(100),
+                "hasSufficientEvidence" to session.hasSufficientEvidence,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            session.workGenreFilter?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                payload["workGenreFilter"] = it.take(40)
             }
 
             ref.set(payload).await()
@@ -2277,7 +2475,8 @@ open class ResearchRepository(
             "university_guides",
             "ai_logs",
             "retrieval_sessions",
-            "legal_analyses"
+            "legal_analyses",
+            "islamic_analyses"
         )
 
         fun countWords(text: String): Long {

@@ -81,6 +81,7 @@ enum class WorkspaceModule(val labelAr: String, val icon: ImageVector) {
     SOURCES("المصادر", Icons.Default.Book),
     RETRIEVAL("البحث العلمي", Icons.Default.ManageSearch),
     TUNISIAN_LAW("القانون التونسي", Icons.Default.Gavel),
+    ISLAMIC_RESEARCH("العلوم الإسلامية", Icons.AutoMirrored.Filled.MenuBook),
     PRIOR_STUDIES("الدراسات السابقة", Icons.AutoMirrored.Filled.ListAlt),
     SUPERVISOR_NOTES("ملاحظات المشرف", Icons.Default.EditNote),
     INTEGRITY_REVIEW("النزاهة والمراجعة", Icons.Default.VerifiedUser),
@@ -146,6 +147,15 @@ fun WorkspaceShell(
     val legalRejectedPassageIds by viewModel.legalRejectedPassageIds.collectAsStateWithLifecycle()
     val legalAnalysisState by viewModel.legalAnalysisState.collectAsStateWithLifecycle()
     val isSearchingLegal by viewModel.isSearchingLegal.collectAsStateWithLifecycle()
+    val islamicAnalysesState by viewModel.islamicAnalysesState.collectAsStateWithLifecycle()
+    val selectedMadhhabFilters by viewModel.selectedMadhhabFilters.collectAsStateWithLifecycle()
+    val selectedWorkGenreFilter by viewModel.selectedWorkGenreFilter.collectAsStateWithLifecycle()
+    val visibleIslamicLabels by viewModel.visibleIslamicLabels.collectAsStateWithLifecycle()
+    val islamicRetrievedHits by viewModel.islamicRetrievedHits.collectAsStateWithLifecycle()
+    val islamicAcceptedPassageIds by viewModel.islamicAcceptedPassageIds.collectAsStateWithLifecycle()
+    val islamicRejectedPassageIds by viewModel.islamicRejectedPassageIds.collectAsStateWithLifecycle()
+    val islamicAnalysisState by viewModel.islamicAnalysisState.collectAsStateWithLifecycle()
+    val isSearchingIslamic by viewModel.isSearchingIslamic.collectAsStateWithLifecycle()
 
     LaunchedEffect(message, error) {
         val text = error ?: message
@@ -373,6 +383,7 @@ fun WorkspaceShell(
                                     val indexedPassages = (projectPassagesState as? UiState.Success)?.data.orEmpty()
                                     val retrievalSessions = (retrievalSessionsState as? UiState.Success)?.data.orEmpty()
                                     val legalAnalysesHistory = (legalAnalysesState as? UiState.Success)?.data.orEmpty()
+                                    val islamicAnalysesHistory = (islamicAnalysesState as? UiState.Success)?.data.orEmpty()
 
                                     when (currentModule) {
                                         WorkspaceModule.OVERVIEW -> WorkspaceOverviewModule(
@@ -596,6 +607,50 @@ fun WorkspaceShell(
                                             onClearPassageDecision = viewModel::clearLegalPassageDecision,
                                             onRunLegalAnalysis = { q ->
                                                 viewModel.runTunisianLegalAnalysis(loadedProject, q)
+                                            }
+                                        )
+
+                                        WorkspaceModule.ISLAMIC_RESEARCH -> IslamicStudiesModule(
+                                            project = loadedProject,
+                                            sources = sourceRecords,
+                                            indexedPassages = indexedPassages,
+                                            selectedMadhhabs = selectedMadhhabFilters,
+                                            selectedWorkGenre = selectedWorkGenreFilter,
+                                            visibleLabels = visibleIslamicLabels,
+                                            retrievedHits = islamicRetrievedHits,
+                                            acceptedPassageIds = islamicAcceptedPassageIds,
+                                            rejectedPassageIds = islamicRejectedPassageIds,
+                                            islamicAnalysisState = islamicAnalysisState,
+                                            islamicAnalysesHistory = islamicAnalysesHistory,
+                                            isSearchingIslamic = isSearchingIslamic,
+                                            isBusy = isBusy,
+                                            onAssignIslamicMetadata = { src, madhhab, confirmed, school, genre, edName, edYear, editor, pub, vols, numSys ->
+                                                viewModel.assignIslamicSourceMetadata(
+                                                    source = src,
+                                                    madhhab = madhhab,
+                                                    madhhabConfirmed = confirmed,
+                                                    authorSchool = school,
+                                                    workGenre = genre,
+                                                    editionName = edName,
+                                                    editionYear = edYear,
+                                                    editorName = editor,
+                                                    publisherName = pub,
+                                                    volumeCount = vols,
+                                                    numberingSystem = numSys
+                                                )
+                                            },
+                                            onToggleMadhhabFilter = viewModel::toggleMadhhabFilter,
+                                            onClearMadhhabFilters = viewModel::clearMadhhabFilters,
+                                            onSelectWorkGenreFilter = viewModel::setIslamicWorkGenreFilter,
+                                            onTogglePassageLabel = viewModel::toggleIslamicPassageLabel,
+                                            onRunIslamicSearch = { q, backend ->
+                                                viewModel.searchIslamicSources(q, backend)
+                                            },
+                                            onAcceptPassage = viewModel::acceptIslamicPassage,
+                                            onRejectPassage = viewModel::rejectIslamicPassage,
+                                            onClearPassageDecision = viewModel::clearIslamicPassageDecision,
+                                            onRunIslamicAnalysis = { q ->
+                                                viewModel.runIslamicAnalysis(loadedProject, q)
                                             }
                                         )
 

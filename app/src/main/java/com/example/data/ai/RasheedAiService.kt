@@ -5,6 +5,18 @@ import com.example.domain.model.AiAssistanceMode
 import com.example.domain.model.DisciplineCategory
 import com.example.domain.model.ExtractedGuidePage
 import com.example.domain.model.ExtractedRuleCategory
+import com.example.domain.model.HeritageNumberingSystem
+import com.example.domain.model.IslamicAppliedSource
+import com.example.domain.model.IslamicClaim
+import com.example.domain.model.IslamicClaimType
+import com.example.domain.model.IslamicDisagreement
+import com.example.domain.model.IslamicMadhhab
+import com.example.domain.model.IslamicMissingEvidence
+import com.example.domain.model.IslamicPassageLabel
+import com.example.domain.model.IslamicResearchEngine
+import com.example.domain.model.IslamicRetrievedHit
+import com.example.domain.model.IslamicUncertainty
+import com.example.domain.model.IslamicWorkGenre
 import com.example.domain.model.LegalAppliedSource
 import com.example.domain.model.LegalClaim
 import com.example.domain.model.LegalMissingEvidence
@@ -14,6 +26,7 @@ import com.example.domain.model.LegalStatementKind
 import com.example.domain.model.LegalTemporalStatus
 import com.example.domain.model.LegalUncertainty
 import com.example.domain.model.LegalVerificationLevel
+import com.example.domain.model.MadhhabPositionEntry
 import com.example.domain.model.ResearchProject
 import com.example.domain.model.RetrievalClaim
 import com.example.domain.model.RetrievalQuotation
@@ -112,6 +125,19 @@ data class LegalAnalysisResult(
     val temporalDisclaimer: String = ""
 )
 
+data class IslamicAnalysisResult(
+    val researchQuestion: String,
+    val appliedSources: List<IslamicAppliedSource> = emptyList(),
+    val madhhabPositions: List<MadhhabPositionEntry> = emptyList(),
+    val disagreements: List<IslamicDisagreement> = emptyList(),
+    val analysisNarrative: String,
+    val claims: List<IslamicClaim> = emptyList(),
+    val uncertainties: List<IslamicUncertainty> = emptyList(),
+    val missingEvidence: List<IslamicMissingEvidence> = emptyList(),
+    val hasSufficientEvidence: Boolean = false,
+    val heritageDisclaimer: String = ""
+)
+
 interface RasheedAiService {
     suspend fun reviewProblematic(project: ResearchProject): Result<ProblematicReviewResult>
     suspend fun reviewParagraph(
@@ -157,6 +183,13 @@ interface RasheedAiService {
         researcherNotes: List<LegalClaim> = emptyList()
     ): Result<LegalAnalysisResult> = Result.failure(UnsupportedOperationException("Tunisian legal analysis is not configured."))
 
+    suspend fun analyzeIslamicResearchQuestion(
+        project: ResearchProject,
+        researchQuestion: String,
+        islamicHits: List<IslamicRetrievedHit>,
+        researcherNotes: List<IslamicClaim> = emptyList()
+    ): Result<IslamicAnalysisResult> = Result.failure(UnsupportedOperationException("Islamic research analysis is not configured."))
+
     suspend fun generateTextEmbedding(
         text: String,
         modelName: String = FirebaseRasheedAiService.EMBEDDING_MODEL_NAME
@@ -173,6 +206,7 @@ class FirebaseRasheedAiService internal constructor(
     private val ragInvoker: (suspend (String) -> String?)? = null,
     private val embeddingInvoker: (suspend (String, String) -> List<Double>?)? = null,
     private val legalAnalysisInvoker: (suspend (String) -> String?)? = null,
+    private val islamicAnalysisInvoker: (suspend (String) -> String?)? = null,
     private val requestTimeoutMs: Long = REQUEST_TIMEOUT_MS,
     private val retryBackoffMs: List<Long> = RETRY_BACKOFF_MS,
     private val delayFn: suspend (Long) -> Unit = { delay(it) }
@@ -188,6 +222,7 @@ class FirebaseRasheedAiService internal constructor(
         ragInvoker = null,
         embeddingInvoker = null,
         legalAnalysisInvoker = null,
+        islamicAnalysisInvoker = null,
         requestTimeoutMs = REQUEST_TIMEOUT_MS,
         retryBackoffMs = RETRY_BACKOFF_MS,
         delayFn = { delay(it) }
@@ -494,6 +529,122 @@ class FirebaseRasheedAiService internal constructor(
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = tunisianLegalSchema
+                temperature = 0.1f
+            },
+            systemInstruction = content {
+                text(RASHEED_SYSTEM_INSTRUCTION)
+            }
+        )
+    }
+
+    private val islamicResearchSchema = Schema.obj(
+        properties = mapOf(
+            "hasSufficientEvidence" to Schema.boolean(description = "هل تكفي النصوص الفقهية أو التراثية أو الحديثية المرفقة للإجابة الموثقة؟"),
+            "researchQuestion" to Schema.string(description = "المسألة الشرعية أو الفقهية محل البحث"),
+            "appliedSources" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "passageId" to Schema.string(description = "معرّف المقطع PASSAGE_ID كما ورد"),
+                        "madhhab" to Schema.enumeration(
+                            values = IslamicMadhhab.entries.map { it.name },
+                            description = "المذهب الفقهي للمصدر"
+                        ),
+                        "sourceLabel" to Schema.enumeration(
+                            values = IslamicPassageLabel.entries.map { it.name },
+                            description = "طبقة النص: MATN أو SHARH أو HASHIYA أو TAHQIQ_NOTE أو TAKHRIJ أو TRANSLATION"
+                        ),
+                        "relevance" to Schema.string(description = "وجه الاستدلال بالمسألة")
+                    )
+                ),
+                description = "المصادر الشرعية المطبقة"
+            ),
+            "madhhabPositions" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "madhhab" to Schema.enumeration(
+                            values = IslamicMadhhab.entries.map { it.name },
+                            description = "المذهب الفقهي"
+                        ),
+                        "scholarOrSource" to Schema.string(description = "العالم أو الشارح أو المصنف"),
+                        "positionText" to Schema.string(description = "تقرير القول الفقهي كما ورد في المصدر"),
+                        "isScholarPersonalPosition" to Schema.boolean(description = "هل هو قول/اختيار لعالم أم المعتمد في المذهب؟"),
+                        "supportingPassageIds" to Schema.array(items = Schema.string())
+                    )
+                ),
+                description = "جدول أقوال المذاهب والعلماء مع الفصل بين المعتمد في المذهب واختيار العالم"
+            ),
+            "disagreements" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "issue" to Schema.string(description = "موضع الخلاف"),
+                        "scope" to Schema.enumeration(
+                            values = listOf("CROSS_MADHHAB", "SAME_MADHHAB"),
+                            description = "نطاق الخلاف: بين المذاهب أو داخل المذهب"
+                        ),
+                        "positions" to Schema.array(items = Schema.string()),
+                        "passageIds" to Schema.array(items = Schema.string())
+                    )
+                ),
+                description = "مواضع الخلاف الفقهي المحفوظة دون تغليب آلي"
+            ),
+            "analysisNarrative" to Schema.string(
+                description = "التحرير العلمي الرصين للمسألة الشرعية أو عبارة: لم أعثر على دليل كافٍ في المصادر المتاحة."
+            ),
+            "claims" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "claimText" to Schema.string(description = "التقرير أو النقل العلمي المحدد"),
+                        "claimType" to Schema.enumeration(
+                            values = IslamicClaimType.entries.map { it.name },
+                            description = "نوع الادعاء: QUOTE أو POSITION أو MADHHAB أو DISAGREEMENT أو RESEARCHER_NOTE أو AI_SYNTHESIS"
+                        ),
+                        "madhhabAttribution" to Schema.enumeration(
+                            values = IslamicMadhhab.entries.map { it.name },
+                            description = "نسبة القول إلى المذهب"
+                        ),
+                        "passageIds" to Schema.array(
+                            items = Schema.string(),
+                            description = "معرّفات المقاطع الداعمة"
+                        ),
+                        "conflictingPassageIds" to Schema.array(
+                            items = Schema.string(),
+                            description = "معرّفات المقاطع المخالفة إن وجدت"
+                        ),
+                        "confidence" to Schema.enumeration(
+                            values = RuleConfidence.entries.map { it.name },
+                            description = "درجة الثقة"
+                        )
+                    )
+                ),
+                description = "النتائج والنقول الموسومة بوضوح"
+            ),
+            "uncertainties" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "issue" to Schema.string(),
+                        "reason" to Schema.string()
+                    )
+                ),
+                description = "نقاط التحفظ (مثل طبعة غير محددة، أو إسناد غير مخرج، أو عدم ثبوت إجماع)"
+            ),
+            "missingEvidence" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "issue" to Schema.string(),
+                        "suggestion" to Schema.string()
+                    )
+                ),
+                description = "الأدلة أو المذاهب الناقصة المطلوب مراجعتها"
+            )
+        )
+    )
+
+    private val islamicAnalysisModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = MODEL_NAME,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = islamicResearchSchema
                 temperature = 0.1f
             },
             systemInstruction = content {
@@ -1311,6 +1462,463 @@ class FirebaseRasheedAiService internal constructor(
             missingEvidence = missingList,
             hasSufficientEvidence = sufficient,
             temporalDisclaimer = disclaimer
+        )
+    }
+
+    override suspend fun analyzeIslamicResearchQuestion(
+        project: ResearchProject,
+        researchQuestion: String,
+        islamicHits: List<IslamicRetrievedHit>,
+        researcherNotes: List<IslamicClaim>
+    ): Result<IslamicAnalysisResult> {
+        val cleanQuestion = researchQuestion.trim()
+        if (cleanQuestion.isEmpty()) {
+            return Result.failure(
+                RasheedAiException(
+                    category = AiErrorCategory.OTHER,
+                    userMessage = "يرجى كتابة المسألة الشرعية أو الفقهية قبل طلب التحليل."
+                )
+            )
+        }
+        // Strict isolation: only accept verified Islamic sources (never legal sources)
+        val scopedHits = islamicHits.filter { IslamicResearchEngine.isIslamicSource(it.source) }
+        if (scopedHits.isEmpty()) {
+            return Result.success(
+                IslamicAnalysisResult(
+                    researchQuestion = cleanQuestion,
+                    appliedSources = emptyList(),
+                    madhhabPositions = emptyList(),
+                    disagreements = emptyList(),
+                    analysisNarrative = INSUFFICIENT_EVIDENCE_MESSAGE,
+                    claims = researcherNotes,
+                    uncertainties = listOf(
+                        IslamicUncertainty(
+                            issue = "عدم توفر مقاطع شرعية أو تراثية",
+                            reason = "لم يتم العثور على مقاطع في مصادر شرعية (فقه وأصول / تراث إسلامي / حديث وتفسير) تطابق السؤال أو الفلاتر."
+                        )
+                    ),
+                    missingEvidence = listOf(
+                        IslamicMissingEvidence(
+                            issue = "غياب النصوص الفقهية أو الحديثية المفهرسة",
+                            suggestion = "أضف المصادر التراثية أو الفقهية وحدد المذهب ونوع المصنف وفهرسها ثم أعد البحث."
+                        )
+                    ),
+                    hasSufficientEvidence = false,
+                    heritageDisclaimer = "لا توجد مصادر شرعية مرفقة لإجراء التحليل الفقهي أو التراثي."
+                )
+            )
+        }
+
+        val contextBlocks = scopedHits.joinToString("\n\n") { ih ->
+            val p = ih.hit.passage
+            val pid = p.resolvedPassageId()
+            val editionInfo = IslamicResearchEngine.formatEditionSummary(ih.source)
+            val pageText = if (ih.heritageAssessment.requiresPageVerification) {
+                "الترقيم غير محدد بطبعة (يُمنع الجزم برقم الصفحة)"
+            } else {
+                "ص ${p.pageNumber} (نظام الترقيم: ${ih.heritageAssessment.numberingSystem.labelAr})"
+            }
+            val hadithInfo = ih.hadithExtract?.let { h ->
+                val gradePart = h.grading?.let { g -> " | الحكم الحديثي المنسوب: $g (${h.gradedByMuhaddith ?: ""})" }
+                    ?: " | لا يوجد حكم حديثي منسوب لمحدّث مسمّى"
+                " | [حديث: عدد الروايات=${h.narrations.size}$gradePart]"
+            }.orEmpty()
+            """
+            [PASSAGE_ID: $pid | المذهب: ${ih.madhhab.name} (${ih.madhhab.labelAr}) | التصنيف: ${ih.workGenre.labelAr} | الطبقة: ${ih.passageLabel.name} (${ih.passageLabel.labelAr}) | المصدر: ${ih.source.title} | المؤلف: ${ih.source.author} | $pageText | الطبعة: $editionInfo$hadithInfo]
+            ${p.text.trim()}
+            """.trimIndent()
+        }
+
+        val notesBlock = if (researcherNotes.isNotEmpty()) {
+            "\nملاحظات الباحث المسجلة (تُصنّف RESEARCHER_NOTE فقط ولا تُنسب للمذاهب):\n" +
+                researcherNotes.joinToString("\n") { "- ${it.claimText}" }
+        } else {
+            ""
+        }
+
+        val prompt = """
+            التحرير العلمي للمسألة الشرعية والتراثية (${project.title}):
+            المسألة:
+            $cleanQuestion
+
+            المقاطع الشرعية والتراثية المسترجعة (مقتصرة على المصادر الإسلامية فقط):
+            $contextBlocks
+            $notesBlock
+
+            القواعد المنهجية الملزمة:
+            1. التزم بأمانة النسبة المذهبية: لا تنسب قول مذهب (مثل المالكي) إلى مذهب آخر، ولا تنسب اختيار عالم شخصي أو تعليق الشارح/المحشي/المحقق (SHARH/HASHIYA/TAHQIQ_NOTE) إلى مؤلف المتن الأصلي (MATN).
+            2. افصل بصرامة في claimType:
+               - النقل الحرفي -> QUOTE
+               - قول العالم/الشارح -> POSITION
+               - المعتمد في المذهب -> MADHHAB
+               - الخلاف الفقهي -> DISAGREEMENT
+               - ملاحظة الباحث -> RESEARCHER_NOTE
+               - التركيب التحليلي الجامع -> AI_SYNTHESIS
+            3. يُمنع دعوى الإجماع إلا إذا ورد نص صريح بالإجماع في المقاطع أعلاه.
+            4. في الحديث النبوي: لا تختصر الإسناد بصمت، ولا تدمج الروايات المتعددة، ولا تنسب حكماً بالصحة أو الحسن أو الضعف ما لم يُنسب صراحة لمحدّث مسمّى في المقطع.
+            5. في التوثيق التراثي: إذا كان نظام الترقيم UNKNOWN فلا تذكر رقم صفحة مجزوماً به.
+            6. في القواعد الأصولية والفقهية: انقل نص القاعدة والدليل والاستثناءات بدقة دون تعميمها خارج نطاقها.
+            7. إذا كانت الأدلة غير كافية، اجعل hasSufficientEvidence=false واضبط analysisNarrative إلى: "$INSUFFICIENT_EVIDENCE_MESSAGE".
+        """.trimIndent()
+
+        return executeWithResilience(tag = "Islamic research analysis") {
+            val rawJson = if (islamicAnalysisInvoker != null) {
+                islamicAnalysisInvoker.invoke(prompt)
+            } else {
+                islamicAnalysisModel.generateContent(prompt).text
+            } ?: throw IllegalStateException("أعاد النموذج استجابة فارغة.")
+
+            parseAndVerifyIslamicResult(
+                rawJson = rawJson,
+                researchQuestion = cleanQuestion,
+                islamicHits = scopedHits,
+                researcherNotes = researcherNotes
+            )
+        }
+    }
+
+    internal fun parseAndVerifyIslamicResult(
+        rawJson: String,
+        researchQuestion: String,
+        islamicHits: List<IslamicRetrievedHit>,
+        researcherNotes: List<IslamicClaim> = emptyList()
+    ): IslamicAnalysisResult {
+        val scopedHits = islamicHits.filter { IslamicResearchEngine.isIslamicSource(it.source) }
+        val hitByPassageId = scopedHits.associateBy { it.hit.passage.resolvedPassageId() }
+        val autoConflicts = IslamicResearchEngine.detectConflictingPassagePairs(scopedHits)
+        val autoDisagreements = IslamicResearchEngine.detectMadhhabDisagreements(scopedHits)
+        val json = JSONObject(rawJson)
+        val hasEvidenceFlag = json.optBoolean("hasSufficientEvidence", false)
+
+        val appliedArr = json.optJSONArray("appliedSources")
+        val parsedApplied = buildList {
+            if (appliedArr != null) {
+                for (i in 0 until appliedArr.length()) {
+                    val obj = appliedArr.optJSONObject(i) ?: continue
+                    val pid = obj.optString("passageId").trim()
+                    val matched = hitByPassageId[pid] ?: continue
+                    add(
+                        IslamicAppliedSource(
+                            passageId = pid,
+                            sourceId = matched.source.resolvedSourceId(),
+                            documentTitle = matched.source.title,
+                            pageNumber = matched.displayPageNumber,
+                            pageDisplayLabel = matched.pageDisplayLabel,
+                            pageVerificationRequired = matched.heritageAssessment.requiresPageVerification,
+                            madhhab = matched.madhhab.name,
+                            authorSchool = matched.authorSchool?.name,
+                            workGenre = matched.workGenre.name,
+                            sourceLabel = matched.passageLabel.name,
+                            editionSummary = IslamicResearchEngine.formatEditionSummary(matched.source),
+                            relevance = obj.optString("relevance").trim().take(400)
+                        )
+                    )
+                }
+            }
+        }.ifEmpty {
+            scopedHits.map { ih ->
+                IslamicAppliedSource(
+                    passageId = ih.hit.passage.resolvedPassageId(),
+                    sourceId = ih.source.resolvedSourceId(),
+                    documentTitle = ih.source.title,
+                    pageNumber = ih.displayPageNumber,
+                    pageDisplayLabel = ih.pageDisplayLabel,
+                    pageVerificationRequired = ih.heritageAssessment.requiresPageVerification,
+                    madhhab = ih.madhhab.name,
+                    authorSchool = ih.authorSchool?.name,
+                    workGenre = ih.workGenre.name,
+                    sourceLabel = ih.passageLabel.name,
+                    editionSummary = IslamicResearchEngine.formatEditionSummary(ih.source),
+                    relevance = "مقطع مسترجع (${ih.passageLabel.labelAr})"
+                )
+            }
+        }
+
+        val posArr = json.optJSONArray("madhhabPositions")
+        val parsedPositions = buildList {
+            if (posArr != null) {
+                for (i in 0 until posArr.length()) {
+                    val obj = posArr.optJSONObject(i) ?: continue
+                    val posText = obj.optString("positionText").trim()
+                    if (posText.isBlank()) continue
+                    val rawPids = obj.optJSONArray("supportingPassageIds")
+                    val validIds = buildList {
+                        if (rawPids != null) {
+                            for (j in 0 until rawPids.length()) {
+                                val pid = rawPids.optString(j).trim()
+                                if (pid in hitByPassageId) add(pid)
+                            }
+                        }
+                    }.distinct()
+                    if (validIds.isEmpty()) continue
+                    val supHits = validIds.mapNotNull { hitByPassageId[it] }
+                    val hitMadhhabs = supHits.map { it.madhhab }.filter { it != IslamicMadhhab.UNSPECIFIED }.distinct()
+                    val reqMadhhab = IslamicMadhhab.fromRaw(obj.optString("madhhab"))
+                    val resolvedMadhhab = when {
+                        hitMadhhabs.size == 1 -> hitMadhhabs.first()
+                        reqMadhhab != null && reqMadhhab in hitMadhhabs -> reqMadhhab
+                        hitMadhhabs.size > 1 -> IslamicMadhhab.COMPARATIVE
+                        else -> reqMadhhab ?: IslamicMadhhab.UNSPECIFIED
+                    }
+                    val hasCommentary = supHits.any {
+                        it.passageLabel in setOf(
+                            IslamicPassageLabel.SHARH,
+                            IslamicPassageLabel.HASHIYA,
+                            IslamicPassageLabel.TAHQIQ_NOTE
+                        )
+                    }
+                    add(
+                        MadhhabPositionEntry(
+                            madhhab = resolvedMadhhab.name,
+                            scholarOrSource = obj.optString("scholarOrSource").trim()
+                                .ifBlank { supHits.first().source.author.ifBlank { supHits.first().source.title } }
+                                .take(200),
+                            positionText = posText.take(1000),
+                            isScholarPersonalPosition = obj.optBoolean("isScholarPersonalPosition", hasCommentary) || hasCommentary,
+                            supportingPassageIds = validIds
+                        )
+                    )
+                }
+            }
+        }
+
+        val disArr = json.optJSONArray("disagreements")
+        val modelDisagreements = buildList {
+            if (disArr != null) {
+                for (i in 0 until disArr.length()) {
+                    val obj = disArr.optJSONObject(i) ?: continue
+                    val issue = obj.optString("issue").trim()
+                    if (issue.isBlank()) continue
+                    val rawPids = obj.optJSONArray("passageIds")
+                    val validIds = buildList {
+                        if (rawPids != null) {
+                            for (j in 0 until rawPids.length()) {
+                                val pid = rawPids.optString(j).trim()
+                                if (pid in hitByPassageId) add(pid)
+                            }
+                        }
+                    }.distinct()
+                    if (validIds.isEmpty()) continue
+                    val rawPositions = obj.optJSONArray("positions")
+                    val posList = buildList {
+                        if (rawPositions != null) {
+                            for (j in 0 until rawPositions.length()) {
+                                val pt = rawPositions.optString(j).trim()
+                                if (pt.isNotBlank()) add(pt.take(500))
+                            }
+                        }
+                    }
+                    val scopeRaw = obj.optString("scope").trim().uppercase()
+                    val scope = if (scopeRaw == "SAME_MADHHAB") "SAME_MADHHAB" else "CROSS_MADHHAB"
+                    add(
+                        IslamicDisagreement(
+                            issue = issue.take(400),
+                            scope = scope,
+                            positions = posList,
+                            passageIds = validIds
+                        )
+                    )
+                }
+            }
+        }
+        val mergedDisagreements = (modelDisagreements + autoDisagreements)
+            .distinctBy { "${it.scope}|${it.passageIds.sorted().joinToString(",")}" }
+
+        val safeguardUncertainties = mutableListOf<IslamicUncertainty>()
+        val claimsArr = json.optJSONArray("claims")
+        val verifiedClaims = buildList {
+            if (claimsArr != null) {
+                for (i in 0 until claimsArr.length()) {
+                    val obj = claimsArr.optJSONObject(i) ?: continue
+                    val claimText = obj.optString("claimText").trim()
+                    if (claimText.isBlank()) continue
+
+                    val rawPids = obj.optJSONArray("passageIds")
+                    val validSupporting = buildList {
+                        if (rawPids != null) {
+                            for (j in 0 until rawPids.length()) {
+                                val pid = rawPids.optString(j).trim()
+                                if (pid in hitByPassageId) add(pid)
+                            }
+                        }
+                    }.distinct()
+                    if (validSupporting.isEmpty()) continue
+
+                    val supportingHits = validSupporting.mapNotNull { hitByPassageId[it] }
+
+                    // Safeguard: block ungrounded ijma' claim unless explicit ijma' passage retrieved
+                    if (IslamicResearchEngine.claimsUngroundedIjma(claimText, scopedHits)) {
+                        safeguardUncertainties.add(
+                            IslamicUncertainty(
+                                issue = "تحفظ منهجي: دعوى إجماع غير مسندة",
+                                reason = "تم استبعاد ادعاء يقرر الإجماع لعدم ورود نص إجماع صريح في المقاطع المسترجعة."
+                            )
+                        )
+                        continue
+                    }
+
+                    // Safeguard: block ungrounded hadith grading without a named muhaddith
+                    if (IslamicResearchEngine.claimsUngroundedHadithGrade(claimText, supportingHits)) {
+                        safeguardUncertainties.add(
+                            IslamicUncertainty(
+                                issue = "تحفظ حديثي: حكم على الحديث دون محدّث مسمّى",
+                                reason = "يُمنع الجزم بدرجة الحديث (صحيح/حسن/ضعيف) ما لم يُنسب لمحدّث مسمّى في المصدر المعتمد."
+                            )
+                        )
+                        continue
+                    }
+
+                    val requestedType = obj.optString("claimType").trim()
+                        .takeIf { it.isNotEmpty() }
+                        ?.let { IslamicClaimType.fromRaw(it) }
+                    val enforcedType = IslamicResearchEngine.enforceClaimType(requestedType, supportingHits)
+
+                    // Enforce faithful madhhab attribution (never attribute e.g. MALIKI to HANAFI)
+                    val supportingMadhhabs = supportingHits
+                        .map { it.madhhab }
+                        .filter { it != IslamicMadhhab.UNSPECIFIED }
+                        .distinct()
+                    val requestedMadhhab = IslamicMadhhab.fromRaw(obj.optString("madhhabAttribution"))
+                    val resolvedAttribution = when {
+                        supportingMadhhabs.size == 1 -> supportingMadhhabs.first().name
+                        supportingMadhhabs.size > 1 && requestedMadhhab != null && requestedMadhhab in supportingMadhhabs -> requestedMadhhab.name
+                        else -> IslamicResearchEngine.resolveMadhhabAttribution(supportingHits)
+                    }
+
+                    val rawConflicts = obj.optJSONArray("conflictingPassageIds")
+                    val modelConflictIds = buildSet {
+                        if (rawConflicts != null) {
+                            for (j in 0 until rawConflicts.length()) {
+                                val pid = rawConflicts.optString(j).trim()
+                                if (pid in hitByPassageId && pid !in validSupporting) add(pid)
+                            }
+                        }
+                        for (supId in validSupporting) {
+                            autoConflicts[supId].orEmpty().forEach { conflictId ->
+                                if (conflictId !in validSupporting) add(conflictId)
+                            }
+                        }
+                    }.toList()
+
+                    val commentaryHits = supportingHits.filter {
+                        it.passageLabel in setOf(
+                            IslamicPassageLabel.SHARH,
+                            IslamicPassageLabel.HASHIYA,
+                            IslamicPassageLabel.TAHQIQ_NOTE,
+                            IslamicPassageLabel.TAKHRIJ
+                        )
+                    }
+                    val attributionNote = if (commentaryHits.isNotEmpty()) {
+                        val labelsDesc = commentaryHits.map { it.passageLabel.labelAr }.distinct().joinToString(" / ")
+                        "مأخوذ من طبقة ($labelsDesc) — يُفصل عن متن المؤلف الأصلي."
+                    } else {
+                        ""
+                    }
+
+                    val conf = RuleConfidence.fromWireValue(obj.optString("confidence"))
+                    add(
+                        IslamicClaim(
+                            claimText = claimText.take(1200),
+                            claimType = enforcedType.name,
+                            madhhabAttribution = resolvedAttribution,
+                            passageIds = validSupporting,
+                            supportingPassageIds = validSupporting,
+                            conflictingPassageIds = modelConflictIds,
+                            confidence = conf.name,
+                            attributionNote = attributionNote
+                        )
+                    )
+                }
+            }
+            addAll(researcherNotes.map { note ->
+                note.copy(claimType = IslamicClaimType.RESEARCHER_NOTE.name)
+            })
+        }
+
+        val uncertainties = buildList {
+            val uncArr = json.optJSONArray("uncertainties")
+            if (uncArr != null) {
+                for (i in 0 until uncArr.length()) {
+                    val obj = uncArr.optJSONObject(i) ?: continue
+                    val issue = obj.optString("issue").trim()
+                    val reason = obj.optString("reason").trim()
+                    if (issue.isNotBlank() || reason.isNotBlank()) {
+                        add(IslamicUncertainty(issue = issue.take(400), reason = reason.take(800)))
+                    }
+                }
+            }
+            addAll(safeguardUncertainties)
+
+            scopedHits.distinctBy { it.source.resolvedSourceId() }.forEach { ih ->
+                if (!ih.source.madhhabConfirmed) {
+                    add(
+                        IslamicUncertainty(
+                            issue = "تأكيد المذهب مطلوب: ${ih.source.title}",
+                            reason = "لم يؤكّد الباحث الانتماء المذهبي للمصدر يدوياً بعد؛ لا يُستنتج المذهب تلقائياً من اسم المؤلف فقط."
+                        )
+                    )
+                }
+                if (ih.heritageAssessment.requiresPageVerification) {
+                    add(
+                        IslamicUncertainty(
+                            issue = "تحفظ توثيقي (رقم الصفحة): ${ih.source.title}",
+                            reason = IslamicResearchEngine.PAGE_VERIFICATION_FLAG
+                        )
+                    )
+                }
+            }
+            if (mergedDisagreements.isNotEmpty()) {
+                add(
+                    IslamicUncertainty(
+                        issue = "تعدد أقوال وخلاف فقهي مرصود",
+                        reason = "تم حفظ الأقوال المختلفة ومواضع الخلاف دون ترجيح آلي؛ القرار الفقهي والعلمي للباحث."
+                    )
+                )
+            }
+        }.distinctBy { "${it.issue}|${it.reason}" }
+
+        val missingArr = json.optJSONArray("missingEvidence")
+        val missingList = buildList {
+            if (missingArr != null) {
+                for (i in 0 until missingArr.length()) {
+                    val obj = missingArr.optJSONObject(i) ?: continue
+                    val issue = obj.optString("issue").trim()
+                    val suggestion = obj.optString("suggestion").trim()
+                    if (issue.isNotBlank() || suggestion.isNotBlank()) {
+                        add(IslamicMissingEvidence(issue = issue.take(400), suggestion = suggestion.take(800)))
+                    }
+                }
+            }
+        }
+
+        val groundedClaimsCount = verifiedClaims.count { it.supportingPassageIds.isNotEmpty() }
+        val sufficient = hasEvidenceFlag && groundedClaimsCount > 0
+        val rawNarrative = json.optString("analysisNarrative").trim()
+        val finalNarrative = if (!sufficient) {
+            INSUFFICIENT_EVIDENCE_MESSAGE
+        } else {
+            rawNarrative.ifBlank { INSUFFICIENT_EVIDENCE_MESSAGE }
+        }
+
+        val unknownNumberingCount = scopedHits.distinctBy { it.source.resolvedSourceId() }
+            .count { it.heritageAssessment.requiresPageVerification }
+        val disclaimer = if (unknownNumberingCount > 0) {
+            "تنبيه التوثيق التراثي: يوجد $unknownNumberingCount مصدر(مصادر) بنظام ترقيم غير محدد (UNKNOWN)؛ ${IslamicResearchEngine.PAGE_VERIFICATION_FLAG}."
+        } else {
+            "تم فصل النصوص المذهبية وطبقات المتن والشرح والتحقيق، والاحتفاظ بالخلافات الفقهية؛ قرار الإدراج النهائي بيد الباحث."
+        }
+
+        return IslamicAnalysisResult(
+            researchQuestion = researchQuestion,
+            appliedSources = parsedApplied,
+            madhhabPositions = parsedPositions,
+            disagreements = mergedDisagreements,
+            analysisNarrative = finalNarrative,
+            claims = verifiedClaims,
+            uncertainties = uncertainties,
+            missingEvidence = missingList,
+            hasSufficientEvidence = sufficient,
+            heritageDisclaimer = disclaimer
         )
     }
 

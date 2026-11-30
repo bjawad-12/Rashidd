@@ -191,6 +191,17 @@ data class SourceRecord(
     val temporalStatus: String? = null,
     val temporalStatusSource: String? = null,
     val temporalStatusConfirmed: Boolean = false,
+    // Prompt 6 — Islamic Studies & Heritage Metadata (nullable/opt-in, strictly for FIQH_USUL / ISLAMIC_HERITAGE / HADITH_TAFSIR)
+    val madhhab: String? = null,
+    val madhhabConfirmed: Boolean = false,
+    val authorSchool: String? = null,
+    val workGenre: String? = null,
+    val editionName: String? = null,
+    val editionYear: String? = null,
+    val editorName: String? = null,
+    val publisherName: String? = null,
+    val volumeCount: String? = null,
+    val numberingSystem: String? = null,
     val createdAt: Timestamp? = null,
     val updatedAt: Timestamp? = null
 ) {
@@ -207,6 +218,15 @@ data class SourceRecord(
         SourceCategory.JUDICIAL_DECISION,
         SourceCategory.LEGAL_BOOK,
         SourceCategory.ARTICLE
+    )
+    fun madhhabEnum(): IslamicMadhhab? = IslamicMadhhab.fromRaw(madhhab)
+    fun authorSchoolEnum(): IslamicMadhhab? = IslamicMadhhab.fromRaw(authorSchool)
+    fun workGenreEnum(): IslamicWorkGenre? = IslamicWorkGenre.fromRaw(workGenre)
+    fun numberingSystemEnum(): HeritageNumberingSystem = HeritageNumberingSystem.fromRaw(numberingSystem)
+    fun supportsIslamicClassification(): Boolean = categoryEnum() in setOf(
+        SourceCategory.FIQH_USUL,
+        SourceCategory.ISLAMIC_HERITAGE,
+        SourceCategory.HADITH_TAFSIR
     )
 
     fun originOf(fieldKey: String): FieldOrigin? = FieldOrigin.fromRaw(fieldOrigins[fieldKey])

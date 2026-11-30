@@ -231,6 +231,34 @@ service cloud.firestore {
              (!('temporalStatusConfirmed' in data) || data.temporalStatusConfirmed is bool);
     }
 
+    function isValidIslamicSourceFields(data) {
+      return (!('madhhab' in data) || (
+               data.sourceType in ['FIQH_USUL', 'ISLAMIC_HERITAGE', 'HADITH_TAFSIR'] &&
+               data.madhhab in ['MALIKI', 'HANAFI', 'SHAFI_I', 'HANBALI', 'IMAMI_TWELVER', 'COMPARATIVE', 'UNSPECIFIED']
+             )) &&
+             (!('madhhabConfirmed' in data) || data.madhhabConfirmed is bool) &&
+             (!('authorSchool' in data) || (
+               data.sourceType in ['FIQH_USUL', 'ISLAMIC_HERITAGE', 'HADITH_TAFSIR'] &&
+               data.authorSchool in ['MALIKI', 'HANAFI', 'SHAFI_I', 'HANBALI', 'IMAMI_TWELVER', 'COMPARATIVE', 'UNSPECIFIED']
+             )) &&
+             (!('workGenre' in data) || (
+               data.sourceType in ['FIQH_USUL', 'ISLAMIC_HERITAGE', 'HADITH_TAFSIR'] &&
+               data.workGenre in [
+                 'FIQH_MANUAL', 'USUL', 'HADITH_COLLECTION', 'HADITH_COMMENTARY',
+                 'TAFSIR', 'LEXICON', 'QAWAID', 'KHILAF', 'CONTEMPORARY_STUDY', 'OTHER'
+               ]
+             )) &&
+             optStr(data, 'editionName') &&
+             optStr(data, 'editionYear') &&
+             optStr(data, 'editorName') &&
+             optStr(data, 'publisherName') &&
+             optStr(data, 'volumeCount') &&
+             (!('numberingSystem' in data) || (
+               data.sourceType in ['FIQH_USUL', 'ISLAMIC_HERITAGE', 'HADITH_TAFSIR'] &&
+               data.numberingSystem in ['PAGE', 'SECTION', 'CHAPTER', 'HADITH_NUMBER', 'VERSE', 'OTHER', 'UNKNOWN']
+             ));
+    }
+
     function isValidLegalTemporalUpdate(inc, ext) {
       return (inc.get('temporalStatusSource', '') == 'manual' &&
               inc.get('temporalStatusConfirmed', false) == true) ||
@@ -280,6 +308,7 @@ service cloud.firestore {
              validOptString(data, 'readingNotes', 8000) &&
              isValidFieldOrigins(data.fieldOrigins) &&
              isValidLegalSourceFields(data) &&
+             isValidIslamicSourceFields(data) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -314,6 +343,26 @@ service cloud.firestore {
              (!('temporalStatus' in data) || data.temporalStatus in ['IN_FORCE', 'AMENDED', 'REPEALED', 'TRANSITIONAL', 'UNKNOWN']) &&
              (!('temporalStatusSource' in data) || data.temporalStatusSource in ['manual', 'extracted', 'auto']) &&
              (!('temporalStatusConfirmed' in data) || data.temporalStatusConfirmed is bool) &&
+             (!('madhhab' in data) || (
+               data.sourceType in ['FIQH_USUL', 'ISLAMIC_HERITAGE', 'HADITH_TAFSIR'] &&
+               data.madhhab in ['MALIKI', 'HANAFI', 'SHAFI_I', 'HANBALI', 'IMAMI_TWELVER', 'COMPARATIVE', 'UNSPECIFIED']
+             )) &&
+             (!('madhhabConfirmed' in data) || data.madhhabConfirmed is bool) &&
+             (!('authorSchool' in data) || (
+               data.sourceType in ['FIQH_USUL', 'ISLAMIC_HERITAGE', 'HADITH_TAFSIR'] &&
+               data.authorSchool in ['MALIKI', 'HANAFI', 'SHAFI_I', 'HANBALI', 'IMAMI_TWELVER', 'COMPARATIVE', 'UNSPECIFIED']
+             )) &&
+             (!('workGenre' in data) || (
+               data.sourceType in ['FIQH_USUL', 'ISLAMIC_HERITAGE', 'HADITH_TAFSIR'] &&
+               data.workGenre in [
+                 'FIQH_MANUAL', 'USUL', 'HADITH_COLLECTION', 'HADITH_COMMENTARY',
+                 'TAFSIR', 'LEXICON', 'QAWAID', 'KHILAF', 'CONTEMPORARY_STUDY', 'OTHER'
+               ]
+             )) &&
+             (!('numberingSystem' in data) || (
+               data.sourceType in ['FIQH_USUL', 'ISLAMIC_HERITAGE', 'HADITH_TAFSIR'] &&
+               data.numberingSystem in ['PAGE', 'SECTION', 'CHAPTER', 'HADITH_NUMBER', 'VERSE', 'OTHER', 'UNKNOWN']
+             )) &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
@@ -409,6 +458,28 @@ service cloud.firestore {
              validOptString(data, 'sourceClassFilter', 80) &&
              validOptString(data, 'temporalStatusFilter', 40) &&
              data.appliedSources is list && data.appliedSources.size() <= 40 &&
+             data.analysisNarrative is string && data.analysisNarrative.size() <= 30000 &&
+             data.claims is list && data.claims.size() <= 50 &&
+             data.uncertainties is list && data.uncertainties.size() <= 30 &&
+             data.missingEvidence is list && data.missingEvidence.size() <= 30 &&
+             data.acceptedPassageIds is list && data.acceptedPassageIds.size() <= 100 &&
+             data.rejectedPassageIds is list && data.rejectedPassageIds.size() <= 100 &&
+             data.hasSufficientEvidence is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidIslamicAnalysisSession(data, userId, projectId, analysisId) {
+      return data.userId == userId &&
+             data.projectId == projectId &&
+             data.analysisId == analysisId &&
+             data.researchQuestion is string && data.researchQuestion.size() >= 1 && data.researchQuestion.size() <= 2000 &&
+             data.madhhabFilters is list && data.madhhabFilters.size() <= 10 &&
+             optStr(data, 'workGenreFilter') &&
+             data.hiddenLabels is list && data.hiddenLabels.size() <= 10 &&
+             data.appliedSources is list && data.appliedSources.size() <= 40 &&
+             data.madhhabPositions is list && data.madhhabPositions.size() <= 40 &&
+             data.disagreements is list && data.disagreements.size() <= 30 &&
              data.analysisNarrative is string && data.analysisNarrative.size() <= 30000 &&
              data.claims is list && data.claims.size() <= 50 &&
              data.uncertainties is list && data.uncertainties.size() <= 30 &&
@@ -753,10 +824,13 @@ service cloud.firestore {
                                  'mimeType', 'fileHash', 'sourceUrl', 'manualExcerpt',
                                  'manualExcerptPage', 'extractionStatus', 'extractionMessage',
                                  'hasOcrPages', 'collections', 'tags', 'readingNotes',
-                                 'fieldOrigins', 'legalSourceClass', 'legalSourceClassConfirmed',
-                                 'promulgationDate', 'publicationDate', 'entryIntoForceDate',
-                                 'lastAmendedDate', 'repealDate', 'temporalStatus',
-                                 'temporalStatusSource', 'temporalStatusConfirmed',
+                                 'fieldOrigins', 'legalSourceClass',
+                                 'legalSourceClassConfirmed', 'promulgationDate', 'publicationDate',
+                                 'entryIntoForceDate', 'lastAmendedDate', 'repealDate',
+                                 'temporalStatus', 'temporalStatusSource', 'temporalStatusConfirmed',
+                                 'madhhab', 'madhhabConfirmed', 'authorSchool', 'workGenre',
+                                 'editionName', 'editionYear', 'editorName', 'publisherName',
+                                 'volumeCount', 'numberingSystem',
                                  'createdAt', 'updatedAt'
                                ])
                              ) ||
@@ -800,6 +874,9 @@ service cloud.firestore {
                                  'legalSourceClassConfirmed', 'promulgationDate', 'publicationDate',
                                  'entryIntoForceDate', 'lastAmendedDate', 'repealDate',
                                  'temporalStatus', 'temporalStatusSource', 'temporalStatusConfirmed',
+                                 'madhhab', 'madhhabConfirmed', 'authorSchool', 'workGenre',
+                                 'editionName', 'editionYear', 'editorName', 'publisherName',
+                                 'volumeCount', 'numberingSystem',
                                  'updatedAt'
                                ]) &&
                                isValidSourceRecordUpdate(incoming())
@@ -1167,6 +1244,48 @@ service cloud.firestore {
                              'acceptedPassageIds', 'rejectedPassageIds', 'updatedAt'
                            ]) &&
                            isValidLegalAnalysisSession(incoming(), userId, projectId, analysisId);
+
+          allow delete: if isOwner(userId) && isValidId(analysisId);
+        }
+
+        // 12. Islamic Studies & Fiqh Research Engine Analyses (Prompt 6 - Separate from Legal Engine)
+        match /islamic_analyses/{analysisId} {
+          allow get: if isOwner(userId) && isValidId(analysisId);
+          allow list: if isOwner(userId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(analysisId) &&
+                           projectExists(userId, projectId) &&
+                           incoming().keys().hasAll([
+                             'analysisId', 'userId', 'projectId', 'researchQuestion',
+                             'madhhabFilters', 'hiddenLabels', 'appliedSources',
+                             'madhhabPositions', 'disagreements', 'analysisNarrative',
+                             'claims', 'uncertainties', 'missingEvidence',
+                             'acceptedPassageIds', 'rejectedPassageIds',
+                             'hasSufficientEvidence', 'createdAt', 'updatedAt'
+                           ]) &&
+                           incoming().keys().hasOnly([
+                             'analysisId', 'userId', 'projectId', 'researchQuestion',
+                             'madhhabFilters', 'workGenreFilter', 'hiddenLabels',
+                             'appliedSources', 'madhhabPositions', 'disagreements',
+                             'analysisNarrative', 'claims', 'uncertainties', 'missingEvidence',
+                             'acceptedPassageIds', 'rejectedPassageIds',
+                             'hasSufficientEvidence', 'createdAt', 'updatedAt'
+                           ]) &&
+                           isValidIslamicAnalysisSession(incoming(), userId, projectId, analysisId);
+
+          allow update: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(analysisId) &&
+                           incoming().userId == existing().userId &&
+                           incoming().projectId == existing().projectId &&
+                           incoming().analysisId == existing().analysisId &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'acceptedPassageIds', 'rejectedPassageIds', 'updatedAt'
+                           ]) &&
+                           isValidIslamicAnalysisSession(incoming(), userId, projectId, analysisId);
 
           allow delete: if isOwner(userId) && isValidId(analysisId);
         }
