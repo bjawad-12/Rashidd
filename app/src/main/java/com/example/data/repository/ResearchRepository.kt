@@ -20,14 +20,19 @@ import com.example.domain.model.FootnoteRecord
 import com.example.domain.model.GuideExtractionStatus
 import com.example.domain.model.GuideRuleCategory
 import com.example.domain.model.GuideScope
+import com.example.domain.model.ArabicTextNormalizer
 import com.example.domain.model.OutlineLevel
 import com.example.domain.model.OutlineNode
 import com.example.domain.model.OutlineNodeStatus
+import com.example.domain.model.PassageHistoryEntry
 import com.example.domain.model.ProjectStatus
+import com.example.domain.model.ResearchDomain
 import com.example.domain.model.ResearchLanguage
+import com.example.domain.model.ResearchPassageEngine
 import com.example.domain.model.ResearchProject
 import com.example.domain.model.ResearchSource
 import com.example.domain.model.ResearcherProfile
+import com.example.domain.model.RetrievalSession
 import com.example.domain.model.RevisionActionType
 import com.example.domain.model.RevisionEntry
 import com.example.domain.model.RuleApprovalStatus
@@ -35,6 +40,7 @@ import com.example.domain.model.RuleConfidence
 import com.example.domain.model.SourceCategory
 import com.example.domain.model.SourceExtractionStatus
 import com.example.domain.model.SourcePage
+import com.example.domain.model.SourcePassage
 import com.example.domain.model.SourceRecord
 import com.example.domain.model.SourceRole
 import com.example.domain.model.SourceType
@@ -268,10 +274,12 @@ open class ResearchRepository(
                 deleteCollectionInBatches(guideDoc.reference.collection("rules"))
             }
 
-            // Cascade delete nested pages subcollection under each sources document first
+            // Cascade delete nested pages and passages subcollections under each sources document first
+            // (passages_history is intentionally append-only)
             val sourcesSnapshot = projectRef.collection("sources").get().await()
             for (sourceDoc in sourcesSnapshot.documents) {
                 deleteCollectionInBatches(sourceDoc.reference.collection("pages"))
+                deleteCollectionInBatches(sourceDoc.reference.collection("passages"))
             }
 
             for (subcollection in PROJECT_SUBCOLLECTIONS) {
@@ -1024,12 +1032,339 @@ open class ResearchRepository(
                 .collection("projects").document(projectId)
                 .collection("sources").document(sourceId)
             deleteCollectionInBatches(sourceRef.collection("pages"))
+            deleteCollectionInBatches(sourceRef.collection("passages"))
             sourceRef.delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- 5C. Prompt 4 Research Passage Indexing, History & Retrieval Sessions ---
+
+    open fun observeSourcePassages(
+        userId: String,
+        projectId: String,
+        sourceId: String
+    ): Flow<List<SourcePassage>> {
+        if (userId.isBlank() || projectId.isBlank() || sourceId.isBlank()) {
+            return flowOf(emptyList())
+        }
+        val path = "users/$userId/projects/$projectId/sources/$sourceId/passages"
+        return safeSnapshotFlow(
+            uid = userId,
+            path = path,
+            opType = OperationType.LIST,
+            upstream = db.collection("users").document(userId)
+                .collection("projects").document(projectId)
+                .collection("sources").document(sourceId)
+                .collection("passages")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        SourcePassage::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedWith(compareBy<SourcePassage> { it.pageNumber }.thenBy { it.startOffset })
+                }
+        )
+    }
+
+    open fun observePassageHistory(
+        userId: String,
+        projectId: String,
+        sourceId: String
+    ): Flow<List<PassageHistoryEntry>> {
+        if (userId.isBlank() || projectId.isBlank() || sourceId.isBlank()) {
+            return flowOf(emptyList())
+        }
+        val path = "users/$userId/projects/$projectId/sources/$sourceId/passages_history"
+        return safeSnapshotFlow(
+            uid = userId,
+            path = path,
+            opType = OperationType.LIST,
+            upstream = db.collection("users").document(userId)
+                .collection("projects").document(projectId)
+                .collection("sources").document(sourceId)
+                .collection("passages_history")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        PassageHistoryEntry::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.versionNumber }
+                }
+        )
+    }
+
+    open suspend fun querySourcePassagesByKeywords(
+        userId: String,
+        projectId: String,
+        sourceId: String,
+        query: String
+    ): Result<List<SourcePassage>> {
+        val path = "users/$userId/projects/$projectId/sources/$sourceId/passages"
+        val tokens = ArabicTextNormalizer.tokenize(query).take(10)
+        if (tokens.isEmpty()) return Result.success(emptyList())
+        return try {
+            val uid = requireUserId(userId)
+            val snapshot = db.collection("users").document(uid)
+                .collection("projects").document(projectId)
+                .collection("sources").document(sourceId)
+                .collection("passages")
+                .whereArrayContainsAny("keywords", tokens)
+                .get()
+                .await()
+            val items = snapshot.toObjects(
+                SourcePassage::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            )
+            Result.success(items)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    open suspend fun reindexSourcePassages(
+        userId: String,
+        projectId: String,
+        source: SourceRecord,
+        pages: List<SourcePage>,
+        projectDiscipline: DisciplineCategory? = null,
+        embeddingGenerator: (suspend (String) -> List<Double>?)? = null
+    ): Result<Int> {
+        if (source.discoveryMethodEnum() != DiscoveryMethod.UPLOADED_FILE) {
+            return Result.success(0)
+        }
+        val sourceId = source.resolvedSourceId()
+        if (sourceId.isBlank()) return Result.success(0)
+        val path = "users/$userId/projects/$projectId/sources/$sourceId/passages"
+        return try {
+            val uid = requireUserId(userId)
+            val sourceRef = db.collection("users").document(uid)
+                .collection("projects").document(projectId)
+                .collection("sources").document(sourceId)
+            val passagesCol = sourceRef.collection("passages")
+            val historyCol = sourceRef.collection("passages_history")
+
+            // 1. Read existing passages for this source ONLY (never touches other sources)
+            val existingSnap = passagesCol.get().await()
+            val existingById = existingSnap.documents.associateBy { it.id }
+            val existingPassages = existingSnap.toObjects(
+                SourcePassage::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            )
+
+            // 2. Append-only archive of previous passage versions BEFORE modifying passages
+            if (existingPassages.isNotEmpty()) {
+                val archiveStamp = System.currentTimeMillis()
+                for (chunk in existingPassages.chunked(DELETE_BATCH_LIMIT)) {
+                    val histBatch = db.batch()
+                    for (old in chunk) {
+                        val oldPid = old.resolvedPassageId().ifBlank { "psg_unknown" }
+                        val hid = "hist_${oldPid.take(40)}_v${old.versionNumber}_$archiveStamp"
+                            .replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+                            .take(120)
+                        val histRef = historyCol.document(hid)
+                        val histPayload = mutableMapOf<String, Any>(
+                            "historyId" to hid,
+                            "userId" to uid,
+                            "projectId" to projectId,
+                            "sourceId" to sourceId,
+                            "passageId" to oldPid,
+                            "versionNumber" to old.versionNumber.coerceAtLeast(1L),
+                            "documentTitle" to old.documentTitle.take(300),
+                            "pageNumber" to old.pageNumber.coerceAtLeast(1L),
+                            "startOffset" to old.startOffset.coerceAtLeast(0L),
+                            "endOffset" to old.endOffset.coerceAtLeast(0L),
+                            "text" to old.text.take(4000),
+                            "keywords" to old.keywords.take(80),
+                            "archivedReason" to "reindexed",
+                            "archivedAt" to FieldValue.serverTimestamp()
+                        )
+                        old.sectionHeading?.takeIf { it.isNotBlank() }?.let {
+                            histPayload["sectionHeading"] = it.take(160)
+                        }
+                        histBatch.set(histRef, histPayload)
+                    }
+                    histBatch.commit().await()
+                }
+            }
+
+            // 3. Extract passages deterministically from stored pages
+            val nextVersion = (existingPassages.maxOfOrNull { it.versionNumber } ?: 0L) + 1L
+            val extracted = ResearchPassageEngine.extractPassagesFromPages(
+                source = source.copy(userId = uid, projectId = projectId, sourceId = sourceId),
+                pages = pages,
+                projectDiscipline = projectDiscipline
+            )
+
+            val enriched = extracted.map { passage ->
+                val vec = embeddingGenerator?.let { gen ->
+                    runCatching { gen(passage.text) }.getOrNull().orEmpty()
+                }.orEmpty()
+                passage.copy(
+                    versionNumber = nextVersion,
+                    embeddingVector = vec,
+                    embeddingModel = if (vec.isNotEmpty()) "gemini-embedding-2" else null
+                )
+            }
+
+            // 4. Upsert extracted passages cleanly (preserving createdAt for existing passageIds)
+            val newIds = enriched.map { it.resolvedPassageId() }.toSet()
+            for (chunk in enriched.chunked(DELETE_BATCH_LIMIT)) {
+                val writeBatch = db.batch()
+                for (passage in chunk) {
+                    val pid = passage.resolvedPassageId()
+                    val docRef = passagesCol.document(pid)
+                    val commonFields = mutableMapOf<String, Any>(
+                        "documentTitle" to passage.documentTitle.take(300),
+                        "pageNumber" to passage.pageNumber.coerceAtLeast(1L),
+                        "startOffset" to passage.startOffset.coerceAtLeast(0L),
+                        "endOffset" to passage.endOffset.coerceAtLeast(0L),
+                        "text" to passage.text.take(4000),
+                        "keywords" to passage.keywords.take(80),
+                        "documentType" to passage.documentType,
+                        "sourceRole" to passage.sourceRole,
+                        "author" to passage.author.take(200),
+                        "language" to passage.language.take(80),
+                        "researchDomain" to passage.researchDomain,
+                        "verificationStatus" to passage.verificationStatus,
+                        "versionNumber" to passage.versionNumber.coerceAtLeast(1L),
+                        "embeddingVector" to passage.embeddingVector.take(3072),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    passage.sectionHeading?.takeIf { it.isNotBlank() }?.let {
+                        commonFields["sectionHeading"] = it.take(160)
+                    }
+                    passage.publicationYear?.takeIf { it.isNotBlank() }?.let {
+                        commonFields["publicationYear"] = it.take(40)
+                    }
+                    passage.embeddingModel?.takeIf { it.isNotBlank() }?.let {
+                        commonFields["embeddingModel"] = it.take(80)
+                    }
+
+                    if (existingById.containsKey(pid)) {
+                        writeBatch.update(docRef, commonFields)
+                    } else {
+                        val createPayload = commonFields.toMutableMap().apply {
+                            put("passageId", pid)
+                            put("userId", uid)
+                            put("projectId", projectId)
+                            put("sourceId", sourceId)
+                            put("createdAt", FieldValue.serverTimestamp())
+                        }
+                        writeBatch.set(docRef, createPayload)
+                    }
+                }
+                writeBatch.commit().await()
+            }
+
+            // 5. Remove obsolete passage chunks ONLY from passages subcollection (never pages/history)
+            val obsoleteRefs = existingSnap.documents
+                .filter { it.id !in newIds }
+                .map { it.reference }
+            for (chunk in obsoleteRefs.chunked(DELETE_BATCH_LIMIT)) {
+                val delBatch = db.batch()
+                chunk.forEach { delBatch.delete(it) }
+                delBatch.commit().await()
+            }
+
+            Result.success(enriched.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    open fun observeRetrievalSessions(userId: String, projectId: String): Flow<List<RetrievalSession>> {
+        if (userId.isBlank() || projectId.isBlank()) {
+            return flowOf(emptyList())
+        }
+        val path = "users/$userId/projects/$projectId/retrieval_sessions"
+        return safeSnapshotFlow(
+            uid = userId,
+            path = path,
+            opType = OperationType.LIST,
+            upstream = db.collection("users").document(userId)
+                .collection("projects").document(projectId)
+                .collection("retrieval_sessions")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        RetrievalSession::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.createdAt?.seconds ?: 0L }
+                }
+        )
+    }
+
+    open suspend fun saveRetrievalSession(
+        userId: String,
+        projectId: String,
+        session: RetrievalSession
+    ): Result<String> {
+        val resolvedId = session.resolvedSessionId().ifBlank {
+            db.collection("users").document(userId)
+                .collection("projects").document(projectId)
+                .collection("retrieval_sessions").document().id
+        }
+        val path = "users/$userId/projects/$projectId/retrieval_sessions/$resolvedId"
+        return try {
+            val uid = requireUserId(userId)
+            val cleanQuestion = session.researchQuestion.trim().take(2000)
+            require(cleanQuestion.isNotEmpty()) { "السؤال البحثي لا يمكن أن يكون فارغاً." }
+
+            val ref = db.collection("users").document(uid)
+                .collection("projects").document(projectId)
+                .collection("retrieval_sessions").document(resolvedId)
+
+            val quotationsPayload = session.quotations.take(40).map { q ->
+                mapOf(
+                    "passageId" to q.passageId.take(128),
+                    "sourceId" to q.sourceId.take(128),
+                    "documentTitle" to q.documentTitle.take(300),
+                    "pageNumber" to q.pageNumber.coerceAtLeast(1L),
+                    "excerpt" to q.excerpt.take(1000)
+                )
+            }
+            val claimsPayload = session.geminiClaims.take(40).map { c ->
+                mapOf(
+                    "claimText" to c.claimText.take(1000),
+                    "passageIds" to c.passageIds.take(20).map { it.take(128) },
+                    "confidence" to c.confidence.take(20)
+                )
+            }
+
+            val payload = mapOf(
+                "sessionId" to resolvedId,
+                "userId" to uid,
+                "projectId" to projectId,
+                "researchQuestion" to cleanQuestion,
+                "searchBackend" to session.backendEnum().name,
+                "retrievedPassageIds" to session.retrievedPassageIds.distinct().take(100),
+                "acceptedPassageIds" to session.acceptedPassageIds.distinct().take(100),
+                "rejectedPassageIds" to session.rejectedPassageIds.distinct().take(100),
+                "geminiResponse" to session.geminiResponse.take(30000),
+                "quotations" to quotationsPayload,
+                "geminiClaims" to claimsPayload,
+                "hasSufficientEvidence" to session.hasSufficientEvidence,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            ref.set(payload).await()
+            Result.success(resolvedId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
             Result.failure(e)
         }
     }
@@ -1741,7 +2076,8 @@ open class ResearchRepository(
             "footnotes",
             "supervisor_notes",
             "university_guides",
-            "ai_logs"
+            "ai_logs",
+            "retrieval_sessions"
         )
 
         fun countWords(text: String): Long {

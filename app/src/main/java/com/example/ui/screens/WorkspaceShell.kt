@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.FormatQuote
+import androidx.compose.material.icons.filled.ManageSearch
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Output
 import androidx.compose.material.icons.filled.School
@@ -77,6 +78,7 @@ enum class WorkspaceModule(val labelAr: String, val icon: ImageVector) {
     EDITOR("محرر المتن", Icons.Default.Description),
     FOOTNOTES("الهوامش والمراجع", Icons.Default.FormatQuote),
     SOURCES("المصادر", Icons.Default.Book),
+    RETRIEVAL("البحث العلمي", Icons.Default.ManageSearch),
     PRIOR_STUDIES("الدراسات السابقة", Icons.AutoMirrored.Filled.ListAlt),
     SUPERVISOR_NOTES("ملاحظات المشرف", Icons.Default.EditNote),
     INTEGRITY_REVIEW("النزاهة والمراجعة", Icons.Default.VerifiedUser),
@@ -124,6 +126,16 @@ fun WorkspaceShell(
     val error by viewModel.error.collectAsStateWithLifecycle()
     val problematicReviewState by viewModel.problematicReviewState.collectAsStateWithLifecycle()
     val paragraphReviewState by viewModel.paragraphReviewState.collectAsStateWithLifecycle()
+    val projectPassagesState by viewModel.projectPassagesState.collectAsStateWithLifecycle()
+    val retrievalSessionsState by viewModel.retrievalSessionsState.collectAsStateWithLifecycle()
+    val retrievalFilter by viewModel.retrievalFilter.collectAsStateWithLifecycle()
+    val selectedSearchBackend by viewModel.selectedSearchBackend.collectAsStateWithLifecycle()
+    val searchHits by viewModel.searchHits.collectAsStateWithLifecycle()
+    val acceptedPassageIds by viewModel.acceptedPassageIds.collectAsStateWithLifecycle()
+    val rejectedPassageIds by viewModel.rejectedPassageIds.collectAsStateWithLifecycle()
+    val ragAnalysisState by viewModel.ragAnalysisState.collectAsStateWithLifecycle()
+    val isIndexingPassages by viewModel.isIndexingPassages.collectAsStateWithLifecycle()
+    val isSearchingPassages by viewModel.isSearchingPassages.collectAsStateWithLifecycle()
 
     LaunchedEffect(message, error) {
         val text = error ?: message
@@ -348,6 +360,8 @@ fun WorkspaceShell(
                                     val aiLogs = (aiLogsState as? UiState.Success)?.data.orEmpty()
                                     val footnotes = (footnotesState as? UiState.Success)?.data.orEmpty()
                                     val sourceRecords = (sourceRecordsState as? UiState.Success)?.data.orEmpty()
+                                    val indexedPassages = (projectPassagesState as? UiState.Success)?.data.orEmpty()
+                                    val retrievalSessions = (retrievalSessionsState as? UiState.Success)?.data.orEmpty()
 
                                     when (currentModule) {
                                         WorkspaceModule.OVERVIEW -> WorkspaceOverviewModule(
@@ -506,6 +520,32 @@ fun WorkspaceShell(
                                                 onOpenSourceViewer = viewModel::openSourceViewer
                                             )
                                         }
+
+                                        WorkspaceModule.RETRIEVAL -> ResearchRetrievalModule(
+                                            project = loadedProject,
+                                            sources = sourceRecords,
+                                            indexedPassages = indexedPassages,
+                                            selectedBackend = selectedSearchBackend,
+                                            activeFilter = retrievalFilter,
+                                            searchHits = searchHits,
+                                            acceptedPassageIds = acceptedPassageIds,
+                                            rejectedPassageIds = rejectedPassageIds,
+                                            ragAnalysisState = ragAnalysisState,
+                                            retrievalSessions = retrievalSessions,
+                                            isIndexingPassages = isIndexingPassages,
+                                            isSearchingPassages = isSearchingPassages,
+                                            onReindexAllPathA = { viewModel.reindexAllPathASources(loadedProject) },
+                                            onSelectBackend = viewModel::setSearchBackend,
+                                            onUpdateFilter = viewModel::updateRetrievalFilter,
+                                            onClearFilter = viewModel::clearRetrievalFilter,
+                                            onRunSearch = { q -> viewModel.searchPassages(q) },
+                                            onAcceptPassage = viewModel::acceptPassageForEvidence,
+                                            onRejectPassage = viewModel::rejectPassageForEvidence,
+                                            onClearPassageDecision = viewModel::clearPassageDecision,
+                                            onRunGroundedAnalysis = { q ->
+                                                viewModel.runEvidenceGroundedAnalysis(loadedProject, q)
+                                            }
+                                        )
 
                                         WorkspaceModule.PRIOR_STUDIES -> PriorStudiesModule(
                                             project = loadedProject,

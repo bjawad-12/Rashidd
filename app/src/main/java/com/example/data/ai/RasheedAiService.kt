@@ -6,8 +6,11 @@ import com.example.domain.model.DisciplineCategory
 import com.example.domain.model.ExtractedGuidePage
 import com.example.domain.model.ExtractedRuleCategory
 import com.example.domain.model.ResearchProject
+import com.example.domain.model.RetrievalClaim
+import com.example.domain.model.RetrievalQuotation
 import com.example.domain.model.RuleConfidence
 import com.example.domain.model.SourceCategory
+import com.example.domain.model.SourcePassage
 import com.google.firebase.Firebase
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Schema
@@ -80,6 +83,14 @@ data class ExtractedSourceMetadata(
     val subject: String? = null
 )
 
+data class RagAnalysisResult(
+    val analysisSummary: String,
+    val quotations: List<RetrievalQuotation> = emptyList(),
+    val claims: List<RetrievalClaim> = emptyList(),
+    val hasSufficientEvidence: Boolean = false,
+    val verificationNotice: String = ""
+)
+
 interface RasheedAiService {
     suspend fun reviewProblematic(project: ResearchProject): Result<ProblematicReviewResult>
     suspend fun reviewParagraph(
@@ -111,6 +122,17 @@ interface RasheedAiService {
         fileName: String,
         firstPagesText: String
     ): Result<ExtractedSourceMetadata> = Result.failure(UnsupportedOperationException("Source metadata extraction is not configured."))
+
+    suspend fun analyzeResearchEvidence(
+        project: ResearchProject,
+        researchQuestion: String,
+        evidencePassages: List<SourcePassage>
+    ): Result<RagAnalysisResult> = Result.failure(UnsupportedOperationException("RAG analysis is not configured."))
+
+    suspend fun generateTextEmbedding(
+        text: String,
+        modelName: String = FirebaseRasheedAiService.EMBEDDING_MODEL_NAME
+    ): Result<List<Double>> = Result.failure(UnsupportedOperationException("Text embeddings require real Firebase AI runtime."))
 }
 
 class FirebaseRasheedAiService internal constructor(
@@ -120,6 +142,8 @@ class FirebaseRasheedAiService internal constructor(
     private val pdfOcrInvoker: (suspend (ByteArray) -> String?)? = null,
     private val guideRulesInvoker: (suspend (String) -> String?)? = null,
     private val sourceMetadataInvoker: (suspend (String) -> String?)? = null,
+    private val ragInvoker: (suspend (String) -> String?)? = null,
+    private val embeddingInvoker: (suspend (String, String) -> List<Double>?)? = null,
     private val requestTimeoutMs: Long = REQUEST_TIMEOUT_MS,
     private val retryBackoffMs: List<Long> = RETRY_BACKOFF_MS,
     private val delayFn: suspend (Long) -> Unit = { delay(it) }
@@ -132,6 +156,8 @@ class FirebaseRasheedAiService internal constructor(
         pdfOcrInvoker = null,
         guideRulesInvoker = null,
         sourceMetadataInvoker = null,
+        ragInvoker = null,
+        embeddingInvoker = null,
         requestTimeoutMs = REQUEST_TIMEOUT_MS,
         retryBackoffMs = RETRY_BACKOFF_MS,
         delayFn = { delay(it) }
@@ -304,12 +330,61 @@ class FirebaseRasheedAiService internal constructor(
         )
     }
 
+    private val ragEvidenceSchema = Schema.obj(
+        properties = mapOf(
+            "hasSufficientEvidence" to Schema.boolean(description = "هل تكفي المقاطع المرفقة للإجابة الموثقة؟"),
+            "analysisSummary" to Schema.string(
+                description = "التحليل الأكاديمي المستند حصراً إلى المقاطع المرفقة، أو عبارة: لم أعثر على دليل كافٍ في المصادر المتاحة."
+            ),
+            "quotations" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "passageId" to Schema.string(description = "معرف المقطع المصدر كما ورد في السياق"),
+                        "excerpt" to Schema.string(description = "الاقتباس الحرفي المستند إليه دون تحريف")
+                    )
+                ),
+                description = "الاقتباسات الحرفية المعزولة عن التحليل"
+            ),
+            "claims" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "claimText" to Schema.string(description = "ادعاء أو نتيجة علمية محددة"),
+                        "passageIds" to Schema.array(
+                            items = Schema.string(),
+                            description = "معرفات المقاطع المساندة لهذا الادعاء حصراً"
+                        ),
+                        "confidence" to Schema.enumeration(
+                            values = RuleConfidence.entries.map { it.name },
+                            description = "درجة قوة السند: HIGH أو MEDIUM أو LOW"
+                        )
+                    )
+                ),
+                description = "الادعاءات التحليلية مربوطة بمعرفات المقاطع الداعمة"
+            ),
+            "verificationNotice" to Schema.string(description = "تنبيه حول حدود السند المسترجع")
+        )
+    )
+
     private val sourceMetadataModel by lazy {
         Firebase.ai.generativeModel(
             modelName = MODEL_NAME,
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = sourceMetadataSchema
+                temperature = 0.1f
+            },
+            systemInstruction = content {
+                text(RASHEED_SYSTEM_INSTRUCTION)
+            }
+        )
+    }
+
+    private val ragAnalysisModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = MODEL_NAME,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = ragEvidenceSchema
                 temperature = 0.1f
             },
             systemInstruction = content {
@@ -684,6 +759,171 @@ class FirebaseRasheedAiService internal constructor(
         )
     }
 
+    override suspend fun analyzeResearchEvidence(
+        project: ResearchProject,
+        researchQuestion: String,
+        evidencePassages: List<SourcePassage>
+    ): Result<RagAnalysisResult> {
+        val cleanQuestion = researchQuestion.trim()
+        if (cleanQuestion.isEmpty()) {
+            return Result.failure(
+                RasheedAiException(
+                    category = AiErrorCategory.OTHER,
+                    userMessage = "يرجى كتابة السؤال البحثي قبل التحليل."
+                )
+            )
+        }
+        if (evidencePassages.isEmpty()) {
+            return Result.success(
+                RagAnalysisResult(
+                    analysisSummary = INSUFFICIENT_EVIDENCE_MESSAGE,
+                    quotations = emptyList(),
+                    claims = emptyList(),
+                    hasSufficientEvidence = false,
+                    verificationNotice = "لا توجد مقاطع معتمدة أو مسترجعة لإسناد الإجابة."
+                )
+            )
+        }
+
+        val passagesContext = evidencePassages.joinToString("\n\n") { passage ->
+            val pid = passage.resolvedPassageId()
+            val headingPart = passage.sectionHeading?.takeIf { it.isNotBlank() }?.let { " | العنوان: $it" }.orEmpty()
+            """
+            [PASSAGE_ID: $pid | المصدر: ${passage.documentTitle} | ص ${passage.pageNumber}$headingPart]
+            ${passage.text.trim()}
+            """.trimIndent()
+        }
+
+        val prompt = """
+            السؤال البحثي للباحث (${project.disciplineEnum().labelAr}):
+            $cleanQuestion
+
+            المقاطع الموثقة المتاحة حصراً للتحليل (يُمنع الاستناد إلى أي مصدر خارجها):
+            $passagesContext
+
+            التعليمات الصارمة:
+            1. اعتمد حصراً على المقاطع المرفقة أعلاه. يُمنع منعاً باتاً اختلاق أي مرجع أو صفحة أو نص خارج هذه المقاطع.
+            2. افصل بين التحليل الأكاديمي (analysisSummary) وبين الاقتباسات الحرفية (quotations).
+            3. اربط كل ادعاء علمي في (claims) بمعرّف واحد أو أكثر من معرفات PASSAGE_ID الفعلية أعلاه.
+            4. إذا كانت المقاطع المرفقة لا تكفي للإجابة عن السؤال، اجعل hasSufficientEvidence=false واضبط analysisSummary إلى: "$INSUFFICIENT_EVIDENCE_MESSAGE".
+        """.trimIndent()
+
+        return executeWithResilience(tag = "Evidence-grounded RAG analysis") {
+            val rawJson = if (ragInvoker != null) {
+                ragInvoker.invoke(prompt)
+            } else {
+                ragAnalysisModel.generateContent(prompt).text
+            } ?: throw IllegalStateException("أعاد النموذج استجابة فارغة.")
+
+            parseAndVerifyRagResult(rawJson, evidencePassages)
+        }
+    }
+
+    internal fun parseAndVerifyRagResult(
+        rawJson: String,
+        evidencePassages: List<SourcePassage>
+    ): RagAnalysisResult {
+        val passageById = evidencePassages.associateBy { it.resolvedPassageId() }
+        val json = JSONObject(rawJson)
+        val hasEvidenceFlag = json.optBoolean("hasSufficientEvidence", false)
+
+        val quotesArr = json.optJSONArray("quotations")
+        val verifiedQuotations = buildList {
+            if (quotesArr != null) {
+                for (i in 0 until quotesArr.length()) {
+                    val obj = quotesArr.optJSONObject(i) ?: continue
+                    val pid = obj.optString("passageId").trim()
+                    val matched = passageById[pid] ?: continue
+                    val excerpt = obj.optString("excerpt").trim().ifBlank { matched.text.take(350) }
+                    add(
+                        RetrievalQuotation(
+                            passageId = pid,
+                            sourceId = matched.sourceId,
+                            documentTitle = matched.documentTitle,
+                            pageNumber = matched.pageNumber,
+                            excerpt = excerpt.take(1000)
+                        )
+                    )
+                }
+            }
+        }
+
+        val claimsArr = json.optJSONArray("claims")
+        val verifiedClaims = buildList {
+            if (claimsArr != null) {
+                for (i in 0 until claimsArr.length()) {
+                    val obj = claimsArr.optJSONObject(i) ?: continue
+                    val claimText = obj.optString("claimText").trim()
+                    if (claimText.isBlank()) continue
+                    val pidArr = obj.optJSONArray("passageIds")
+                    val validIds = buildList {
+                        if (pidArr != null) {
+                            for (j in 0 until pidArr.length()) {
+                                val candidateId = pidArr.optString(j).trim()
+                                if (candidateId in passageById) add(candidateId)
+                            }
+                        }
+                    }.distinct()
+                    // Enforce strict traceability: drop any claim without a valid retrieved passageId
+                    if (validIds.isEmpty()) continue
+                    val conf = RuleConfidence.fromWireValue(obj.optString("confidence")).name
+                    add(
+                        RetrievalClaim(
+                            claimText = claimText.take(1000),
+                            passageIds = validIds,
+                            confidence = conf
+                        )
+                    )
+                }
+            }
+        }
+
+        val rawSummary = json.optString("analysisSummary").trim()
+        val sufficient = hasEvidenceFlag && (verifiedClaims.isNotEmpty() || verifiedQuotations.isNotEmpty())
+        val finalSummary = if (!sufficient) {
+            INSUFFICIENT_EVIDENCE_MESSAGE
+        } else {
+            rawSummary.ifBlank { INSUFFICIENT_EVIDENCE_MESSAGE }
+        }
+
+        return RagAnalysisResult(
+            analysisSummary = finalSummary,
+            quotations = verifiedQuotations,
+            claims = verifiedClaims,
+            hasSufficientEvidence = sufficient,
+            verificationNotice = json.optString("verificationNotice").trim()
+                .ifBlank { "تم حصر التحليل في المقاطع المعتمدة من الباحث فقط؛ القرار النهائي للإدراج بيد الباحث." }
+        )
+    }
+
+    override suspend fun generateTextEmbedding(
+        text: String,
+        modelName: String
+    ): Result<List<Double>> {
+        val cleanText = text.trim()
+        if (cleanText.isEmpty()) {
+            return Result.failure(
+                RasheedAiException(
+                    category = AiErrorCategory.OTHER,
+                    userMessage = "النص فارغ ولا يمكن توليد تضمين دلالي له."
+                )
+            )
+        }
+        if (embeddingInvoker != null) {
+            return executeWithResilience(tag = "Text embedding ($modelName)") {
+                embeddingInvoker.invoke(cleanText, modelName)
+                    ?: throw IllegalStateException("لم يُعد مخدم التضمين أي متجه.")
+            }
+        }
+        // Real Firebase AI Logic / Vertex AI embedding runtime is not available with placeholder google-services.json
+        return Result.failure(
+            RasheedAiException(
+                category = AiErrorCategory.OTHER,
+                userMessage = "البحث الدلالي بالتضمينات ($modelName) مهيأ معمارياً ولكنه يتطلب تفعيل إعدادات Firebase الحقيقية."
+            )
+        )
+    }
+
     private fun chunkGuidePages(
         pages: List<ExtractedGuidePage>,
         maxChunkChars: Int
@@ -758,6 +998,8 @@ class FirebaseRasheedAiService internal constructor(
     companion object {
         private const val TAG = "RasheedAiService"
         const val MODEL_NAME = "gemini-3.8-flash"
+        const val EMBEDDING_MODEL_NAME = "gemini-embedding-2"
+        const val INSUFFICIENT_EVIDENCE_MESSAGE = "لم أعثر على دليل كافٍ في المصادر المتاحة."
         const val REQUEST_TIMEOUT_MS = 20_000L
         val RETRY_BACKOFF_MS = listOf(2_000L, 5_000L)
         const val MSG_TRANSIENT_OVERLOAD = "الخدمة مشغولة مؤقتاً، جرّب بعد قليل"

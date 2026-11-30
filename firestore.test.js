@@ -1009,4 +1009,263 @@ test("Prompt 3 Footnotes enforce anchorPosition immutability unless updated via 
   );
 });
 
+test("Prompt 4 Passages and RetrievalSession creation, reading, ownership, and cross-user isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  const projRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("projects")
+    .doc("proj_rag_1");
+  await assertSucceeds(projRef.set(validProjectPayload(ALICE_UID)));
+
+  const srcRef = projRef.collection("sources").doc("src_rag_1");
+  await assertSucceeds(
+    srcRef.set({
+      userId: ALICE_UID,
+      projectId: "proj_rag_1",
+      sourceId: "src_rag_1",
+      discoveryMethod: "UPLOADED_FILE",
+      sourceRole: "PRIMARY_SOURCE",
+      author: "ابن قدامة",
+      title: "المغني",
+      pageCount: 3,
+      sourceType: "FIQH_USUL",
+      language: "العربية",
+      verificationStatus: "verified",
+      extractionStatus: "extracted",
+      hasOcrPages: false,
+      collections: [],
+      tags: [],
+      fieldOrigins: {},
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Orphaned passage without parent source must FAIL
+  await assertFails(
+    projRef
+      .collection("sources")
+      .doc("missing_src")
+      .collection("passages")
+      .doc("psg_orphan")
+      .set({
+        passageId: "psg_orphan",
+        userId: ALICE_UID,
+        projectId: "proj_rag_1",
+        sourceId: "missing_src",
+        documentTitle: "مفقود",
+        pageNumber: 1,
+        startOffset: 0,
+        endOffset: 20,
+        text: "نص يتيم",
+        keywords: ["نص", "يتيم"],
+        documentType: "FIQH_USUL",
+        sourceRole: "PRIMARY_SOURCE",
+        author: "مجهول",
+        language: "العربية",
+        researchDomain: "ISLAMIC",
+        verificationStatus: "verified",
+        versionNumber: 1,
+        createdAt: now,
+        updatedAt: now,
+      })
+  );
+
+  // Owner creates & reads passage
+  const psgRef = srcRef.collection("passages").doc("psg_det_001");
+  await assertSucceeds(
+    psgRef.set({
+      passageId: "psg_det_001",
+      userId: ALICE_UID,
+      projectId: "proj_rag_1",
+      sourceId: "src_rag_1",
+      documentTitle: "المغني",
+      pageNumber: 2,
+      startOffset: 0,
+      endOffset: 55,
+      sectionHeading: "باب الشروط في البيع",
+      text: "يشترط لصحة البيع التراضي بين المتعاقدين وانتفاء الغرر.",
+      keywords: ["يشترط", "لصحه", "البيع", "التراضي", "المتعاقدين", "الغرر"],
+      documentType: "FIQH_USUL",
+      sourceRole: "PRIMARY_SOURCE",
+      author: "ابن قدامة",
+      publicationYear: "1997",
+      language: "العربية",
+      researchDomain: "ISLAMIC",
+      verificationStatus: "verified",
+      versionNumber: 1,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(psgRef.get());
+  await assertSucceeds(srcRef.collection("passages").get());
+
+  // Owner creates traceable RetrievalSession
+  const sessRef = projRef.collection("retrieval_sessions").doc("sess_1");
+  await assertSucceeds(
+    sessRef.set({
+      sessionId: "sess_1",
+      userId: ALICE_UID,
+      projectId: "proj_rag_1",
+      researchQuestion: "ما شروط صحة البيع؟",
+      searchBackend: "KEYWORD",
+      retrievedPassageIds: ["psg_det_001"],
+      acceptedPassageIds: ["psg_det_001"],
+      rejectedPassageIds: [],
+      geminiResponse: "يشترط لصحة البيع التراضي وانتفاء الغرر.",
+      quotations: [
+        {
+          passageId: "psg_det_001",
+          sourceId: "src_rag_1",
+          documentTitle: "المغني",
+          pageNumber: 2,
+          excerpt: "يشترط لصحة البيع التراضي بين المتعاقدين وانتفاء الغرر.",
+        },
+      ],
+      geminiClaims: [
+        {
+          claimText: "التراضي شرط أساسي لصحة عقد البيع.",
+          passageIds: ["psg_det_001"],
+          confidence: "HIGH",
+        },
+      ],
+      hasSufficientEvidence: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(sessRef.get());
+
+  // Cross-user isolation: Bob cannot read or write Alice's passages or retrieval_sessions
+  const bobAliceProj = bobDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("projects")
+    .doc("proj_rag_1");
+
+  await assertFails(
+    bobAliceProj.collection("sources").doc("src_rag_1").collection("passages").doc("psg_det_001").get()
+  );
+  await assertFails(
+    bobAliceProj.collection("sources").doc("src_rag_1").collection("passages").get()
+  );
+  await assertFails(
+    bobAliceProj.collection("retrieval_sessions").doc("sess_1").get()
+  );
+  await assertFails(
+    bobAliceProj.collection("retrieval_sessions").get()
+  );
+});
+
+test("Prompt 4 Re-indexing creates append-only passages_history entries without deleting originals and blocks update/delete on history", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  const projRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("projects")
+    .doc("proj_rag_hist");
+  await assertSucceeds(projRef.set(validProjectPayload(ALICE_UID)));
+
+  const srcRef = projRef.collection("sources").doc("src_hist_1");
+  await assertSucceeds(
+    srcRef.set({
+      userId: ALICE_UID,
+      projectId: "proj_rag_hist",
+      sourceId: "src_hist_1",
+      discoveryMethod: "UPLOADED_FILE",
+      sourceRole: "GENERAL_REFERENCE",
+      author: "د. السنهوري",
+      title: "الوسيط في شرح القانون المدني",
+      pageCount: 2,
+      sourceType: "LEGAL_BOOK",
+      language: "العربية",
+      verificationStatus: "verified",
+      extractionStatus: "extracted",
+      hasOcrPages: false,
+      collections: [],
+      tags: [],
+      fieldOrigins: {},
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Version 1 passage
+  const psgRef = srcRef.collection("passages").doc("psg_hist_001");
+  await assertSucceeds(
+    psgRef.set({
+      passageId: "psg_hist_001",
+      userId: ALICE_UID,
+      projectId: "proj_rag_hist",
+      sourceId: "src_hist_1",
+      documentTitle: "الوسيط في شرح القانون المدني",
+      pageNumber: 1,
+      startOffset: 0,
+      endOffset: 42,
+      text: "العقد شريعة المتعاقدين فلا يجوز نقضه.",
+      keywords: ["العقد", "شريعه", "المتعاقدين"],
+      documentType: "LEGAL_BOOK",
+      sourceRole: "GENERAL_REFERENCE",
+      author: "د. السنهوري",
+      language: "العربية",
+      researchDomain: "LEGAL",
+      verificationStatus: "verified",
+      versionNumber: 1,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Archive Version 1 into passages_history (append-only) before updating to Version 2
+  const histRef = srcRef.collection("passages_history").doc("hist_psg_hist_001_v1");
+  await assertSucceeds(
+    histRef.set({
+      historyId: "hist_psg_hist_001_v1",
+      userId: ALICE_UID,
+      projectId: "proj_rag_hist",
+      sourceId: "src_hist_1",
+      passageId: "psg_hist_001",
+      versionNumber: 1,
+      documentTitle: "الوسيط في شرح القانون المدني",
+      pageNumber: 1,
+      startOffset: 0,
+      endOffset: 42,
+      text: "العقد شريعة المتعاقدين فلا يجوز نقضه.",
+      keywords: ["العقد", "شريعه", "المتعاقدين"],
+      archivedReason: "reindexed",
+      archivedAt: now,
+    })
+  );
+
+  // Update active passage to Version 2 while history remains intact
+  await assertSucceeds(
+    psgRef.update({
+      text: "العقد شريعة المتعاقدين فلا يجوز نقضه ولا تعديله إلا باتفاق الطرفين.",
+      keywords: ["العقد", "شريعه", "المتعاقدين", "تعديله"],
+      versionNumber: 2,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Verify both history entry and updated passage exist
+  const histSnap = await assertSucceeds(histRef.get());
+  const psgSnap = await assertSucceeds(psgRef.get());
+  if (!histSnap.exists || !psgSnap.exists) {
+    throw new Error("Expected both archived passage history and updated passage to exist.");
+  }
+
+  // Append-only enforcement: update and delete on passages_history MUST FAIL
+  await assertFails(histRef.update({ archivedReason: "tampered" }));
+  await assertFails(histRef.delete());
+});
+
+
 

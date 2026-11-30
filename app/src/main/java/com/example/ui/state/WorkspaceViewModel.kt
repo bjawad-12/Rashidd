@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.ai.ExtractedSourceMetadata
 import com.example.data.ai.ParagraphSuggestionResult
 import com.example.data.ai.ProblematicReviewResult
+import com.example.data.ai.RagAnalysisResult
 import com.example.data.ai.RasheedAiException
 import com.example.data.ai.RasheedAiService
 import com.example.data.guides.GuideDocumentProcessor
@@ -46,17 +47,23 @@ import com.example.domain.model.GuideScope
 import com.example.domain.model.OutlineLevel
 import com.example.domain.model.OutlineNode
 import com.example.domain.model.OutlineNodeStatus
+import com.example.domain.model.PassageSearchHit
 import com.example.domain.model.ProjectStatus
+import com.example.domain.model.ResearchPassageEngine
 import com.example.domain.model.ResearchProject
 import com.example.domain.model.ResearchSource
+import com.example.domain.model.RetrievalFilter
+import com.example.domain.model.RetrievalSession
 import com.example.domain.model.RevisionActionType
 import com.example.domain.model.RevisionEntry
 import com.example.domain.model.RuleApprovalStatus
 import com.example.domain.model.RuleConflict
+import com.example.domain.model.SearchBackend
 import com.example.domain.model.SourceCategory
 import com.example.domain.model.SourceDuplicateDetector
 import com.example.domain.model.SourceExtractionStatus
 import com.example.domain.model.SourcePage
+import com.example.domain.model.SourcePassage
 import com.example.domain.model.SourceRecord
 import com.example.domain.model.SourceRole
 import com.example.domain.model.SourceType
@@ -66,6 +73,8 @@ import com.example.domain.model.SupervisorNoteStatus
 import com.example.domain.model.SupervisorNoteType
 import com.example.domain.model.UniversityGuideDocument
 import com.example.domain.model.UniversityGuideRule
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -296,6 +305,74 @@ class WorkspaceViewModel(
         MutableStateFlow<AiActionState<ParagraphSuggestionResult>>(AiActionState.Idle)
     val paragraphReviewState: StateFlow<AiActionState<ParagraphSuggestionResult>> =
         _paragraphReviewState.asStateFlow()
+
+    // --- Prompt 4: Passage Indexing, 3-Backend Retrieval & Evidence-Grounded RAG ---
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val projectPassagesState: StateFlow<UiState<List<SourcePassage>>> =
+        sourceRecordsState
+            .flatMapLatest { recordsUi ->
+                when (recordsUi) {
+                    is UiState.Loading -> flowOf(UiState.Loading)
+                    is UiState.Error -> flowOf(UiState.Error(recordsUi.message))
+                    is UiState.Success -> {
+                        val pathASources = recordsUi.data.filter {
+                            it.discoveryMethodEnum() == DiscoveryMethod.UPLOADED_FILE &&
+                                it.resolvedSourceId().isNotBlank()
+                        }
+                        if (pathASources.isEmpty()) {
+                            flowOf(UiState.Success(emptyList()))
+                        } else {
+                            combine(
+                                pathASources.map { src ->
+                                    repository.observeSourcePassages(
+                                        currentUserId,
+                                        projectId,
+                                        src.resolvedSourceId()
+                                    )
+                                }
+                            ) { passageLists ->
+                                UiState.Success(passageLists.flatMap { it }) as UiState<List<SourcePassage>>
+                            }
+                        }
+                    }
+                }
+            }
+            .catch { emit(UiState.Error("تعذر تحميل المقاطع المفهرسة للمصادر.")) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UiState.Loading)
+
+    val retrievalSessionsState: StateFlow<UiState<List<RetrievalSession>>> =
+        repository.observeRetrievalSessions(currentUserId, projectId)
+            .asUiStateFlow(viewModelScope, TAG, "تعذر تحميل سجل جلسات البحث والاسترجاع.")
+
+    private val _retrievalFilter = MutableStateFlow(RetrievalFilter())
+    val retrievalFilter: StateFlow<RetrievalFilter> = _retrievalFilter.asStateFlow()
+
+    private val _selectedSearchBackend = MutableStateFlow(SearchBackend.KEYWORD)
+    val selectedSearchBackend: StateFlow<SearchBackend> = _selectedSearchBackend.asStateFlow()
+
+    private val _lastRetrievalQuery = MutableStateFlow("")
+    val lastRetrievalQuery: StateFlow<String> = _lastRetrievalQuery.asStateFlow()
+
+    private val _searchHits = MutableStateFlow<List<PassageSearchHit>>(emptyList())
+    val searchHits: StateFlow<List<PassageSearchHit>> = _searchHits.asStateFlow()
+
+    private val _acceptedPassageIds = MutableStateFlow<Set<String>>(emptySet())
+    val acceptedPassageIds: StateFlow<Set<String>> = _acceptedPassageIds.asStateFlow()
+
+    private val _rejectedPassageIds = MutableStateFlow<Set<String>>(emptySet())
+    val rejectedPassageIds: StateFlow<Set<String>> = _rejectedPassageIds.asStateFlow()
+
+    private val _ragAnalysisState =
+        MutableStateFlow<AiActionState<RagAnalysisResult>>(AiActionState.Idle)
+    val ragAnalysisState: StateFlow<AiActionState<RagAnalysisResult>> =
+        _ragAnalysisState.asStateFlow()
+
+    private val _isIndexingPassages = MutableStateFlow(false)
+    val isIndexingPassages: StateFlow<Boolean> = _isIndexingPassages.asStateFlow()
+
+    private val _isSearchingPassages = MutableStateFlow(false)
+    val isSearchingPassages: StateFlow<Boolean> = _isSearchingPassages.asStateFlow()
 
     fun clearFeedback() {
         _message.value = null
@@ -904,7 +981,30 @@ class WorkspaceViewModel(
                             sourceId = savedId,
                             pages = pages,
                             extractionMethod = extractionMethodLabel.ifBlank { "استخراج نصي" }
-                        ).onFailure { pageErr ->
+                        ).onSuccess {
+                            if (prepared.discoveryMethodEnum() == DiscoveryMethod.UPLOADED_FILE) {
+                                val domainPages = pages.map { p ->
+                                    SourcePage(
+                                        id = p.pageNumber.toString(),
+                                        userId = currentUserId,
+                                        projectId = projectId,
+                                        sourceId = savedId,
+                                        pageNumber = p.pageNumber.toLong(),
+                                        text = p.text,
+                                        isOcr = p.isOcr,
+                                        extractionMethod = extractionMethodLabel.ifBlank { "استخراج نصي" }
+                                    )
+                                }
+                                val discipline = (projectState.value as? UiState.Success)?.data?.disciplineEnum()
+                                repository.reindexSourcePassages(
+                                    userId = currentUserId,
+                                    projectId = projectId,
+                                    source = prepared.copy(id = savedId, sourceId = savedId),
+                                    pages = domainPages,
+                                    projectDiscipline = discipline
+                                )
+                            }
+                        }.onFailure { pageErr ->
                             _error.value = "تم حفظ بيانات المصدر، لكن تعذر حفظ الصفحات المستخرجة: ${pageErr.localizedMessage ?: ""}"
                         }
                     }
@@ -945,13 +1045,37 @@ class WorkspaceViewModel(
             repository.updateSourceRecord(currentUserId, projectId, merged)
                 .onSuccess {
                     if (attachIncomingFile && newPages.isNotEmpty()) {
+                        val existingId = existing.resolvedSourceId()
                         repository.saveSourcePages(
                             userId = currentUserId,
                             projectId = projectId,
-                            sourceId = existing.resolvedSourceId(),
+                            sourceId = existingId,
                             pages = newPages,
                             extractionMethod = extractionMethodLabel.ifBlank { "استخراج نصي" }
-                        )
+                        ).onSuccess {
+                            if (merged.discoveryMethodEnum() == DiscoveryMethod.UPLOADED_FILE) {
+                                val domainPages = newPages.map { p ->
+                                    SourcePage(
+                                        id = p.pageNumber.toString(),
+                                        userId = currentUserId,
+                                        projectId = projectId,
+                                        sourceId = existingId,
+                                        pageNumber = p.pageNumber.toLong(),
+                                        text = p.text,
+                                        isOcr = p.isOcr,
+                                        extractionMethod = extractionMethodLabel.ifBlank { "استخراج نصي" }
+                                    )
+                                }
+                                val discipline = (projectState.value as? UiState.Success)?.data?.disciplineEnum()
+                                repository.reindexSourcePassages(
+                                    userId = currentUserId,
+                                    projectId = projectId,
+                                    source = merged,
+                                    pages = domainPages,
+                                    projectDiscipline = discipline
+                                )
+                            }
+                        }
                     } else if (!attachIncomingFile && incoming.discoveryMethodEnum() == DiscoveryMethod.UPLOADED_FILE) {
                         val incomingId = incoming.resolvedSourceId()
                         if (incomingId.isNotBlank() && incomingId != existing.resolvedSourceId()) {
@@ -1681,6 +1805,246 @@ class WorkspaceViewModel(
                             _error.value = "تم رفض المقترح، لكن تعذر توثيق الرفض في سجل تدخل الذكاء الاصطناعي (${logErr.localizedMessage ?: "خطأ في الحفظ"}): سجل التدخل غير مكتمل."
                         }
                 }
+            }
+        }
+    }
+
+    // --- Prompt 4: Indexing, Search Backends, Filtering & Evidence-Grounded RAG ---
+
+    fun reindexSource(source: SourceRecord, project: ResearchProject? = null) {
+        if (source.discoveryMethodEnum() != DiscoveryMethod.UPLOADED_FILE) {
+            _error.value = "تُفهرَس المصادر المرفوعة محلياً فقط (المسار أ)."
+            return
+        }
+        val sid = source.resolvedSourceId()
+        if (sid.isBlank()) return
+        viewModelScope.launch {
+            _isIndexingPassages.value = true
+            try {
+                val pages = repository.observeSourcePages(currentUserId, projectId, sid).first()
+                val discipline = project?.disciplineEnum()
+                    ?: (projectState.value as? UiState.Success)?.data?.disciplineEnum()
+                repository.reindexSourcePassages(
+                    userId = currentUserId,
+                    projectId = projectId,
+                    source = source,
+                    pages = pages,
+                    projectDiscipline = discipline
+                ).onSuccess { count ->
+                    _message.value = "تمت فهرسة $count مقطعاً من المصدر وحفظ النسخ السابقة في السجل التاريخي."
+                }.onFailure { err ->
+                    _error.value = err.localizedMessage ?: "تعذّر إعادة فهرسة المصدر."
+                }
+            } catch (e: Exception) {
+                _error.value = e.localizedMessage ?: "تعذّر قراءة صفحات المصدر للفهرسة."
+            } finally {
+                _isIndexingPassages.value = false
+            }
+        }
+    }
+
+    fun reindexAllPathASources(project: ResearchProject) {
+        val sources = (sourceRecordsState.value as? UiState.Success)?.data.orEmpty()
+            .filter { it.discoveryMethodEnum() == DiscoveryMethod.UPLOADED_FILE }
+        if (sources.isEmpty()) {
+            _message.value = "لا توجد مصادر مرفوعة (المسار أ) للفهرسة حالياً."
+            return
+        }
+        viewModelScope.launch {
+            _isIndexingPassages.value = true
+            var totalPassages = 0
+            var failedCount = 0
+            try {
+                for (src in sources) {
+                    val sid = src.resolvedSourceId()
+                    if (sid.isBlank()) continue
+                    val pages = runCatching {
+                        repository.observeSourcePages(currentUserId, projectId, sid).first()
+                    }.getOrElse {
+                        failedCount++
+                        emptyList()
+                    }
+                    if (pages.isEmpty()) continue
+                    repository.reindexSourcePassages(
+                        userId = currentUserId,
+                        projectId = projectId,
+                        source = src,
+                        pages = pages,
+                        projectDiscipline = project.disciplineEnum()
+                    ).onSuccess { count ->
+                        totalPassages += count
+                    }.onFailure {
+                        failedCount++
+                    }
+                }
+                if (failedCount == 0) {
+                    _message.value = "تمت فهرسة $totalPassages مقطعاً عبر المصادر المرفوعة."
+                } else {
+                    _error.value = "تمت فهرسة $totalPassages مقطعاً مع تعذّر فهرسة $failedCount مصدر."
+                }
+            } finally {
+                _isIndexingPassages.value = false
+            }
+        }
+    }
+
+    fun updateRetrievalFilter(filter: RetrievalFilter) {
+        _retrievalFilter.value = filter
+    }
+
+    fun clearRetrievalFilter() {
+        _retrievalFilter.value = RetrievalFilter()
+    }
+
+    fun setSearchBackend(backend: SearchBackend) {
+        _selectedSearchBackend.value = backend
+    }
+
+    fun searchPassages(
+        query: String,
+        backend: SearchBackend = _selectedSearchBackend.value,
+        filter: RetrievalFilter = _retrievalFilter.value,
+        overridePassages: List<SourcePassage>? = null
+    ) {
+        val cleanQuery = query.trim()
+        _selectedSearchBackend.value = backend
+        _retrievalFilter.value = filter
+        _lastRetrievalQuery.value = cleanQuery
+        _acceptedPassageIds.value = emptySet()
+        _rejectedPassageIds.value = emptySet()
+        _ragAnalysisState.value = AiActionState.Idle
+
+        if (cleanQuery.isEmpty()) {
+            _searchHits.value = emptyList()
+            _error.value = "يرجى إدخال عبارة أو كلمات للبحث في المصادر المفهرسة."
+            return
+        }
+
+        viewModelScope.launch {
+            _isSearchingPassages.value = true
+            try {
+                val basePassages = overridePassages
+                    ?: (projectPassagesState.value as? UiState.Success)?.data.orEmpty()
+                when (backend) {
+                    SearchBackend.EXACT_TEXT -> {
+                        _searchHits.value = ResearchPassageEngine.searchExactText(
+                            query = cleanQuery,
+                            passages = basePassages,
+                            filter = filter
+                        )
+                    }
+                    SearchBackend.KEYWORD -> {
+                        _searchHits.value = ResearchPassageEngine.searchByKeywords(
+                            query = cleanQuery,
+                            passages = basePassages,
+                            filter = filter
+                        )
+                    }
+                    SearchBackend.SEMANTIC -> {
+                        aiService.generateTextEmbedding(cleanQuery)
+                            .onSuccess { queryVec ->
+                                _searchHits.value = ResearchPassageEngine.searchSemanticWithVector(
+                                    queryVector = queryVec,
+                                    passages = basePassages,
+                                    filter = filter
+                                )
+                            }
+                            .onFailure { err ->
+                                _searchHits.value = emptyList()
+                                _error.value = (err as? RasheedAiException)?.userMessage
+                                    ?: err.localizedMessage
+                                    ?: "البحث الدلالي يتطلب إعدادات Firebase الحقيقية."
+                            }
+                    }
+                }
+            } finally {
+                _isSearchingPassages.value = false
+            }
+        }
+    }
+
+    fun acceptPassageForEvidence(passageId: String) {
+        if (passageId.isBlank()) return
+        _acceptedPassageIds.value = _acceptedPassageIds.value + passageId
+        _rejectedPassageIds.value = _rejectedPassageIds.value - passageId
+    }
+
+    fun rejectPassageForEvidence(passageId: String) {
+        if (passageId.isBlank()) return
+        _rejectedPassageIds.value = _rejectedPassageIds.value + passageId
+        _acceptedPassageIds.value = _acceptedPassageIds.value - passageId
+    }
+
+    fun clearPassageDecision(passageId: String) {
+        if (passageId.isBlank()) return
+        _acceptedPassageIds.value = _acceptedPassageIds.value - passageId
+        _rejectedPassageIds.value = _rejectedPassageIds.value - passageId
+    }
+
+    fun runEvidenceGroundedAnalysis(
+        project: ResearchProject,
+        researchQuestion: String = _lastRetrievalQuery.value,
+        overrideHits: List<PassageSearchHit>? = null
+    ) {
+        val cleanQuestion = researchQuestion.trim().ifBlank { _lastRetrievalQuery.value.trim() }
+        if (cleanQuestion.isEmpty()) {
+            _ragAnalysisState.value = AiActionState.Error("يرجى إدخال السؤال البحثي قبل التحليل.")
+            return
+        }
+        val hits = overrideHits ?: _searchHits.value
+        val retrievedIds = hits.map { it.passage.resolvedPassageId() }.filter { it.isNotBlank() }.distinct()
+        val retrievedSet = retrievedIds.toSet()
+        val rejected = _rejectedPassageIds.value.intersect(retrievedSet)
+        val explicitAccepted = _acceptedPassageIds.value.intersect(retrievedSet) - rejected
+
+        val evidencePassages = if (explicitAccepted.isNotEmpty()) {
+            hits.map { it.passage }.filter { it.resolvedPassageId() in explicitAccepted }
+        } else {
+            hits.map { it.passage }.filter { it.resolvedPassageId() !in rejected }
+        }
+        val usedIds = evidencePassages.map { it.resolvedPassageId() }.distinct()
+
+        viewModelScope.launch {
+            _ragAnalysisState.value = AiActionState.Loading
+            aiService.analyzeResearchEvidence(
+                project = project,
+                researchQuestion = cleanQuestion,
+                evidencePassages = evidencePassages
+            ).onSuccess { ragResult ->
+                val session = RetrievalSession(
+                    userId = currentUserId,
+                    projectId = projectId,
+                    researchQuestion = cleanQuestion,
+                    searchBackend = _selectedSearchBackend.value.name,
+                    retrievedPassageIds = retrievedIds,
+                    acceptedPassageIds = usedIds,
+                    rejectedPassageIds = rejected.toList(),
+                    geminiResponse = ragResult.analysisSummary,
+                    quotations = ragResult.quotations,
+                    geminiClaims = ragResult.claims,
+                    hasSufficientEvidence = ragResult.hasSufficientEvidence
+                )
+                val saveRes = repository.saveRetrievalSession(currentUserId, projectId, session)
+                val savedId = saveRes.getOrNull()
+                val saveWarning = saveRes.exceptionOrNull()?.let { err ->
+                    "تم عرض التحليل الموثق، لكن تعذّر حفظ جلسة الاسترجاع (${err.localizedMessage ?: "خطأ في الحفظ"})."
+                }
+                if (saveWarning != null) {
+                    _error.value = saveWarning
+                }
+                _ragAnalysisState.value = AiActionState.Success(
+                    data = ragResult,
+                    logId = savedId,
+                    logWarning = saveWarning
+                )
+            }.onFailure { err ->
+                val aiErr = err as? RasheedAiException
+                _ragAnalysisState.value = AiActionState.Error(
+                    message = aiErr?.userMessage
+                        ?: err.localizedMessage
+                        ?: "تعذّر إجراء التحليل الموثّق بالأدلة عبر Gemini.",
+                    category = aiErr?.category
+                )
             }
         }
     }

@@ -260,6 +260,70 @@ service cloud.firestore {
              data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
+    function isValidSourcePassage(data, userId, projectId, sourceId, passageId) {
+      return data.userId == userId &&
+             data.projectId == projectId &&
+             data.sourceId == sourceId &&
+             data.passageId == passageId &&
+             data.documentTitle is string && data.documentTitle.size() >= 1 && data.documentTitle.size() <= 300 &&
+             data.pageNumber is int && data.pageNumber >= 1 && data.pageNumber <= 20000 &&
+             data.startOffset is int && data.startOffset >= 0 &&
+             data.endOffset is int && data.endOffset >= data.startOffset &&
+             validOptString(data, 'sectionHeading', 160) &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 4000 &&
+             data.keywords is list && data.keywords.size() <= 80 &&
+             data.documentType in [
+               'LEGISLATION', 'JUDICIAL_DECISION', 'LEGAL_BOOK', 'ISLAMIC_HERITAGE',
+               'FIQH_USUL', 'HADITH_TAFSIR', 'THESIS', 'ARTICLE', 'LECTURE', 'OTHER'
+             ] &&
+             data.sourceRole in ['GENERAL_REFERENCE', 'PREVIOUS_STUDY', 'THEORETICAL_FRAMEWORK', 'PRIMARY_SOURCE'] &&
+             data.author is string && data.author.size() <= 200 &&
+             validOptString(data, 'publicationYear', 40) &&
+             data.language is string && data.language.size() >= 1 && data.language.size() <= 80 &&
+             data.researchDomain in ['LEGAL', 'ISLAMIC', 'COMPARATIVE', 'OTHER'] &&
+             data.verificationStatus in ['verified', 'partially_verified', 'unverified'] &&
+             data.versionNumber is int && data.versionNumber >= 1 && data.versionNumber <= 1000000 &&
+             (!('embeddingVector' in data) || (data.embeddingVector is list && data.embeddingVector.size() <= 3072)) &&
+             validOptString(data, 'embeddingModel', 80) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPassageHistoryEntry(data, userId, projectId, sourceId, historyId) {
+      return data.userId == userId &&
+             data.projectId == projectId &&
+             data.sourceId == sourceId &&
+             data.historyId == historyId &&
+             data.passageId is string && data.passageId.size() >= 1 && data.passageId.size() <= 128 &&
+             data.versionNumber is int && data.versionNumber >= 1 && data.versionNumber <= 1000000 &&
+             data.documentTitle is string && data.documentTitle.size() >= 1 && data.documentTitle.size() <= 300 &&
+             data.pageNumber is int && data.pageNumber >= 1 && data.pageNumber <= 20000 &&
+             data.startOffset is int && data.startOffset >= 0 &&
+             data.endOffset is int && data.endOffset >= data.startOffset &&
+             validOptString(data, 'sectionHeading', 160) &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 4000 &&
+             data.keywords is list && data.keywords.size() <= 80 &&
+             data.archivedReason is string && data.archivedReason.size() >= 1 && data.archivedReason.size() <= 120 &&
+             data.archivedAt is timestamp && data.archivedAt <= request.time;
+    }
+
+    function isValidRetrievalSession(data, userId, projectId, sessionId) {
+      return data.userId == userId &&
+             data.projectId == projectId &&
+             data.sessionId == sessionId &&
+             data.researchQuestion is string && data.researchQuestion.size() >= 1 && data.researchQuestion.size() <= 2000 &&
+             data.searchBackend in ['EXACT_TEXT', 'KEYWORD', 'SEMANTIC'] &&
+             data.retrievedPassageIds is list && data.retrievedPassageIds.size() <= 100 &&
+             data.acceptedPassageIds is list && data.acceptedPassageIds.size() <= 100 &&
+             data.rejectedPassageIds is list && data.rejectedPassageIds.size() <= 100 &&
+             data.geminiResponse is string && data.geminiResponse.size() <= 30000 &&
+             data.quotations is list && data.quotations.size() <= 40 &&
+             data.geminiClaims is list && data.geminiClaims.size() <= 40 &&
+             data.hasSufficientEvidence is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     function isValidSupervisorNote(data, userId, projectId) {
       return data.userId is string && data.userId == userId &&
              data.projectId is string && data.projectId == projectId &&
@@ -672,6 +736,76 @@ service cloud.firestore {
             allow update: if false;
             allow delete: if isOwner(userId) && isValidId(pageNumber);
           }
+
+          match /passages/{passageId} {
+            allow get: if isOwner(userId) && isValidId(passageId);
+            allow list: if isOwner(userId);
+
+            allow create: if isOwner(userId) &&
+                             isValidId(projectId) &&
+                             isValidId(sourceId) &&
+                             isValidId(passageId) &&
+                             sourceExists(userId, projectId, sourceId) &&
+                             incoming().keys().hasAll([
+                               'passageId', 'userId', 'projectId', 'sourceId', 'documentTitle',
+                               'pageNumber', 'startOffset', 'endOffset', 'text', 'keywords',
+                               'documentType', 'sourceRole', 'author', 'language', 'researchDomain',
+                               'verificationStatus', 'versionNumber', 'createdAt', 'updatedAt'
+                             ]) &&
+                             incoming().keys().hasOnly([
+                               'passageId', 'userId', 'projectId', 'sourceId', 'documentTitle',
+                               'pageNumber', 'startOffset', 'endOffset', 'sectionHeading', 'text',
+                               'keywords', 'documentType', 'sourceRole', 'author', 'publicationYear',
+                               'language', 'researchDomain', 'verificationStatus', 'versionNumber',
+                               'embeddingVector', 'embeddingModel', 'createdAt', 'updatedAt'
+                             ]) &&
+                             isValidSourcePassage(incoming(), userId, projectId, sourceId, passageId);
+
+            allow update: if isOwner(userId) &&
+                             isValidId(projectId) &&
+                             isValidId(sourceId) &&
+                             isValidId(passageId) &&
+                             incoming().userId == existing().userId &&
+                             incoming().projectId == existing().projectId &&
+                             incoming().sourceId == existing().sourceId &&
+                             incoming().passageId == existing().passageId &&
+                             incoming().createdAt == existing().createdAt &&
+                             incoming().diff(existing()).affectedKeys().hasOnly([
+                               'documentTitle', 'pageNumber', 'startOffset', 'endOffset',
+                               'sectionHeading', 'text', 'keywords', 'documentType',
+                               'sourceRole', 'author', 'publicationYear', 'language',
+                               'researchDomain', 'verificationStatus', 'versionNumber',
+                               'embeddingVector', 'embeddingModel', 'updatedAt'
+                             ]) &&
+                             isValidSourcePassage(incoming(), userId, projectId, sourceId, passageId);
+
+            allow delete: if isOwner(userId) && isValidId(passageId);
+          }
+
+          match /passages_history/{historyId} {
+            allow get: if isOwner(userId) && isValidId(historyId);
+            allow list: if isOwner(userId);
+
+            allow create: if isOwner(userId) &&
+                             isValidId(projectId) &&
+                             isValidId(sourceId) &&
+                             isValidId(historyId) &&
+                             sourceExists(userId, projectId, sourceId) &&
+                             incoming().keys().hasAll([
+                               'historyId', 'userId', 'projectId', 'sourceId', 'passageId',
+                               'versionNumber', 'documentTitle', 'pageNumber', 'startOffset', 'endOffset',
+                               'text', 'keywords', 'archivedReason', 'archivedAt'
+                             ]) &&
+                             incoming().keys().hasOnly([
+                               'historyId', 'userId', 'projectId', 'sourceId', 'passageId',
+                               'versionNumber', 'documentTitle', 'pageNumber', 'startOffset', 'endOffset',
+                               'sectionHeading', 'text', 'keywords', 'archivedReason', 'archivedAt'
+                             ]) &&
+                             isValidPassageHistoryEntry(incoming(), userId, projectId, sourceId, historyId);
+
+            allow update: if false;
+            allow delete: if false;
+          }
         }
 
         // 7. Supervisor Notes (Researcher-entered only)
@@ -852,6 +986,45 @@ service cloud.firestore {
                            ]);
 
           allow delete: if isOwner(userId) && isValidId(logId);
+        }
+
+        // 10. Traceable Retrieval & RAG Sessions (Prompt 4)
+        match /retrieval_sessions/{sessionId} {
+          allow get: if isOwner(userId) && isValidId(sessionId);
+          allow list: if isOwner(userId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(sessionId) &&
+                           projectExists(userId, projectId) &&
+                           incoming().keys().hasAll([
+                             'sessionId', 'userId', 'projectId', 'researchQuestion',
+                             'searchBackend', 'retrievedPassageIds', 'acceptedPassageIds',
+                             'rejectedPassageIds', 'geminiResponse', 'quotations',
+                             'geminiClaims', 'hasSufficientEvidence', 'createdAt', 'updatedAt'
+                           ]) &&
+                           incoming().keys().hasOnly([
+                             'sessionId', 'userId', 'projectId', 'researchQuestion',
+                             'searchBackend', 'retrievedPassageIds', 'acceptedPassageIds',
+                             'rejectedPassageIds', 'geminiResponse', 'quotations',
+                             'geminiClaims', 'hasSufficientEvidence', 'createdAt', 'updatedAt'
+                           ]) &&
+                           isValidRetrievalSession(incoming(), userId, projectId, sessionId);
+
+          allow update: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(sessionId) &&
+                           incoming().userId == existing().userId &&
+                           incoming().projectId == existing().projectId &&
+                           incoming().sessionId == existing().sessionId &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'acceptedPassageIds', 'rejectedPassageIds', 'geminiResponse',
+                             'quotations', 'geminiClaims', 'hasSufficientEvidence', 'updatedAt'
+                           ]) &&
+                           isValidRetrievalSession(incoming(), userId, projectId, sessionId);
+
+          allow delete: if isOwner(userId) && isValidId(sessionId);
         }
       }
     }

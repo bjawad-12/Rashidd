@@ -376,6 +376,96 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "SourcePassage": {
+      "title": "SourcePassage",
+      "description": "Indexed searchable passage chunk extracted from an uploaded Path A source with deterministic ID.",
+      "type": "object",
+      "properties": {
+        "passageId": { "type": "string" },
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "sourceId": { "type": "string" },
+        "documentTitle": { "type": "string" },
+        "pageNumber": { "type": "integer" },
+        "startOffset": { "type": "integer" },
+        "endOffset": { "type": "integer" },
+        "sectionHeading": { "type": "string" },
+        "text": { "type": "string" },
+        "keywords": { "type": "array" },
+        "documentType": { "type": "string" },
+        "sourceRole": { "type": "string" },
+        "author": { "type": "string" },
+        "publicationYear": { "type": "string" },
+        "language": { "type": "string" },
+        "researchDomain": { "type": "string", "enum": ["LEGAL", "ISLAMIC", "COMPARATIVE", "OTHER"] },
+        "verificationStatus": { "type": "string", "enum": ["verified", "partially_verified", "unverified"] },
+        "versionNumber": { "type": "integer" },
+        "embeddingVector": { "type": "array" },
+        "embeddingModel": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "passageId", "userId", "projectId", "sourceId", "documentTitle",
+        "pageNumber", "startOffset", "endOffset", "text", "keywords",
+        "documentType", "sourceRole", "author", "language", "researchDomain",
+        "verificationStatus", "versionNumber", "createdAt", "updatedAt"
+      ]
+    },
+    "PassageHistoryEntry": {
+      "title": "PassageHistoryEntry",
+      "description": "Append-only historical snapshot of previous passage versions preserved during re-indexing.",
+      "type": "object",
+      "properties": {
+        "historyId": { "type": "string" },
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "sourceId": { "type": "string" },
+        "passageId": { "type": "string" },
+        "versionNumber": { "type": "integer" },
+        "documentTitle": { "type": "string" },
+        "pageNumber": { "type": "integer" },
+        "startOffset": { "type": "integer" },
+        "endOffset": { "type": "integer" },
+        "sectionHeading": { "type": "string" },
+        "text": { "type": "string" },
+        "keywords": { "type": "array" },
+        "archivedReason": { "type": "string" },
+        "archivedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "historyId", "userId", "projectId", "sourceId", "passageId",
+        "versionNumber", "documentTitle", "pageNumber", "startOffset", "endOffset",
+        "text", "keywords", "archivedReason", "archivedAt"
+      ]
+    },
+    "RetrievalSession": {
+      "title": "RetrievalSession",
+      "description": "Traceable research retrieval and evidence-grounded RAG session linking claims to passageIds.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string" },
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "researchQuestion": { "type": "string" },
+        "searchBackend": { "type": "string", "enum": ["EXACT_TEXT", "KEYWORD", "SEMANTIC"] },
+        "retrievedPassageIds": { "type": "array" },
+        "acceptedPassageIds": { "type": "array" },
+        "rejectedPassageIds": { "type": "array" },
+        "geminiResponse": { "type": "string" },
+        "quotations": { "type": "array" },
+        "geminiClaims": { "type": "array" },
+        "hasSufficientEvidence": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "sessionId", "userId", "projectId", "researchQuestion", "searchBackend",
+        "retrievedPassageIds", "acceptedPassageIds", "rejectedPassageIds",
+        "geminiResponse", "quotations", "geminiClaims", "hasSufficientEvidence",
+        "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -410,6 +500,18 @@
     "/users/{userId}/projects/{projectId}/sources/{sourceId}/pages/{pageNumber}": {
       "schema": { "$ref": "#/entities/SourcePage" },
       "description": "Extracted page-by-page text for uploaded research sources."
+    },
+    "/users/{userId}/projects/{projectId}/sources/{sourceId}/passages/{passageId}": {
+      "schema": { "$ref": "#/entities/SourcePassage" },
+      "description": "Indexed searchable passages extracted from uploaded Path A sources."
+    },
+    "/users/{userId}/projects/{projectId}/sources/{sourceId}/passages_history/{historyId}": {
+      "schema": { "$ref": "#/entities/PassageHistoryEntry" },
+      "description": "Append-only archive of previous passage versions preserved on re-indexing."
+    },
+    "/users/{userId}/projects/{projectId}/retrieval_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/RetrievalSession" },
+      "description": "Traceable retrieval & RAG analysis sessions with accepted/rejected passage IDs and claim citations."
     },
     "/users/{userId}/projects/{projectId}/supervisor_notes/{noteId}": {
       "schema": { "$ref": "#/entities/SupervisorNote" },
