@@ -556,6 +556,72 @@
         "missingEvidence", "acceptedPassageIds", "rejectedPassageIds",
         "hasSufficientEvidence", "createdAt", "updatedAt"
       ]
+    },
+    "PreviousStudyRecord": {
+      "title": "PreviousStudyRecord",
+      "description": "Structured record for a previous academic study (الباب 13). Enforces METADATA_ONLY guardrail so methodology and mainFindings remain absent when fullTextAvailable is false.",
+      "type": "object",
+      "properties": {
+        "studyId": { "type": "string" },
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "sourceId": { "type": "string" },
+        "author": { "type": "string" },
+        "title": { "type": "string" },
+        "institution": { "type": "string" },
+        "year": { "type": "string" },
+        "researchTopic": { "type": "string" },
+        "researchQuestion": { "type": "string" },
+        "methodology": { "type": "string" },
+        "mainFindings": { "type": "array" },
+        "sourcesUsed": { "type": "array" },
+        "fullTextAvailable": { "type": "boolean" },
+        "analysisStatus": { "type": "string", "enum": ["METADATA_ONLY", "ABSTRACT_ANALYZED", "FULLTEXT_ANALYZED"] },
+        "findingsAlignment": { "type": "string", "enum": ["UNASSESSED", "AGREEMENT", "PARTIAL", "DISAGREEMENT"] },
+        "identifiedGaps": { "type": "array" },
+        "researcherNotes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "studyId", "userId", "projectId", "sourceId", "author", "title",
+        "institution", "year", "researchTopic", "researchQuestion",
+        "sourcesUsed", "fullTextAvailable", "analysisStatus",
+        "findingsAlignment", "identifiedGaps", "createdAt", "updatedAt"
+      ]
+    },
+    "ComparativeAnalysisSession": {
+      "title": "ComparativeAnalysisSession",
+      "description": "Third-layer comparative research orchestration referencing independent LegalAnalysisSession and IslamicAnalysisSession outputs without merging their domain models.",
+      "type": "object",
+      "properties": {
+        "comparisonId": { "type": "string" },
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "comparativeQuestion": { "type": "string" },
+        "legalSubQuestion": { "type": "string" },
+        "islamicSubQuestion": { "type": "string" },
+        "legalAnalysisId": { "type": "string" },
+        "islamicAnalysisId": { "type": "string" },
+        "legalSourceSummary": { "type": "string" },
+        "islamicSourceSummary": { "type": "string" },
+        "terminologyMappings": { "type": "array" },
+        "pointsOfAgreement": { "type": "array" },
+        "pointsOfDifference": { "type": "array" },
+        "comparativeSynthesis": { "type": "string" },
+        "methodologicalWarnings": { "type": "array" },
+        "hasSufficientEvidence": { "type": "boolean" },
+        "researcherConclusion": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "comparisonId", "userId", "projectId", "comparativeQuestion",
+        "legalSubQuestion", "islamicSubQuestion", "legalAnalysisId", "islamicAnalysisId",
+        "legalSourceSummary", "islamicSourceSummary", "terminologyMappings",
+        "pointsOfAgreement", "pointsOfDifference", "comparativeSynthesis",
+        "methodologicalWarnings", "hasSufficientEvidence", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -610,6 +676,14 @@
     "/users/{userId}/projects/{projectId}/islamic_analyses/{analysisId}": {
       "schema": { "$ref": "#/entities/IslamicAnalysisSession" },
       "description": "Islamic Studies and Fiqh Research Engine analysis sessions, strictly isolated from legal analyses."
+    },
+    "/users/{userId}/projects/{projectId}/previous_studies/{studyId}": {
+      "schema": { "$ref": "#/entities/PreviousStudyRecord" },
+      "description": "Structured previous study records (Prompt 7 Part A) with METADATA_ONLY fullTextAvailable integrity guard."
+    },
+    "/users/{userId}/projects/{projectId}/comparative_analyses/{comparisonId}": {
+      "schema": { "$ref": "#/entities/ComparativeAnalysisSession" },
+      "description": "Comparative research orchestration sessions (Prompt 7 Part B) linking independent legal_analyses and islamic_analyses outputs."
     },
     "/users/{userId}/projects/{projectId}/supervisor_notes/{noteId}": {
       "schema": { "$ref": "#/entities/SupervisorNote" },

@@ -8,6 +8,7 @@ import com.example.domain.model.AiAssistanceMode
 import com.example.domain.model.AiDecision
 import com.example.domain.model.AiInterventionLog
 import com.example.domain.model.ClarityLevel
+import com.example.domain.model.ComparativeAnalysisSession
 import com.example.domain.model.DegreeLevel
 import com.example.domain.model.DisciplineCategory
 import com.example.domain.model.DiscoveryMethod
@@ -32,6 +33,8 @@ import com.example.domain.model.OutlineLevel
 import com.example.domain.model.OutlineNode
 import com.example.domain.model.OutlineNodeStatus
 import com.example.domain.model.PassageHistoryEntry
+import com.example.domain.model.PreviousStudiesEngine
+import com.example.domain.model.PreviousStudyRecord
 import com.example.domain.model.ProjectStatus
 import com.example.domain.model.ResearchDomain
 import com.example.domain.model.ResearchLanguage
@@ -1830,6 +1833,356 @@ open class ResearchRepository(
         }
     }
 
+    // --- 5C. Previous Studies (Prompt 7 Part A — الباب 13) ---
+
+    open fun observePreviousStudies(userId: String, projectId: String): Flow<List<PreviousStudyRecord>> {
+        if (userId.isBlank() || projectId.isBlank()) {
+            return flowOf(emptyList())
+        }
+        val path = "users/$userId/projects/$projectId/previous_studies"
+        return safeSnapshotFlow(
+            uid = userId,
+            path = path,
+            opType = OperationType.LIST,
+            upstream = db.collection("users").document(userId)
+                .collection("projects").document(projectId)
+                .collection("previous_studies")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        PreviousStudyRecord::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.updatedAt?.seconds ?: it.createdAt?.seconds ?: 0L }
+                }
+        )
+    }
+
+    open suspend fun savePreviousStudy(
+        userId: String,
+        projectId: String,
+        record: PreviousStudyRecord
+    ): Result<String> {
+        val resolvedId = record.resolvedStudyId().ifBlank {
+            db.collection("users").document(userId)
+                .collection("projects").document(projectId)
+                .collection("previous_studies").document().id
+        }
+        val path = "users/$userId/projects/$projectId/previous_studies/$resolvedId"
+        return try {
+            val uid = requireUserId(userId)
+            val sanitized = PreviousStudiesEngine.sanitizeStudyRecord(record)
+            val cleanTitle = sanitized.title.trim().take(300)
+            require(cleanTitle.isNotEmpty()) { "يرجى إدخال عنوان الدراسة السابقة." }
+
+            val ref = db.collection("users").document(uid)
+                .collection("projects").document(projectId)
+                .collection("previous_studies").document(resolvedId)
+
+            val payload = mutableMapOf<String, Any>(
+                "studyId" to resolvedId,
+                "userId" to uid,
+                "projectId" to projectId,
+                "sourceId" to sanitized.sourceId.trim().take(128),
+                "author" to sanitized.author.trim().take(200),
+                "title" to cleanTitle,
+                "institution" to sanitized.institution.trim().take(240),
+                "year" to sanitized.year.trim().take(40),
+                "researchTopic" to sanitized.researchTopic.trim().take(1000),
+                "researchQuestion" to sanitized.researchQuestion.trim().take(2000),
+                "sourcesUsed" to sanitized.sourcesUsed.map { it.trim().take(300) }.filter { it.isNotEmpty() }.take(80),
+                "fullTextAvailable" to sanitized.fullTextAvailable,
+                "analysisStatus" to sanitized.analysisStatus,
+                "findingsAlignment" to sanitized.alignmentEnum().name,
+                "identifiedGaps" to sanitized.identifiedGaps.map { it.trim().take(600) }.filter { it.isNotEmpty() }.take(30),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (sanitized.fullTextAvailable) {
+                sanitized.methodology?.let { payload["methodology"] = it.take(4000) }
+                sanitized.mainFindings?.let { findings ->
+                    payload["mainFindings"] = findings.map { f ->
+                        mutableMapOf<String, Any>(
+                            "findingText" to f.findingText.take(1200),
+                            "passageId" to f.passageId.take(128)
+                        ).apply {
+                            f.pageNumber?.let { put("pageNumber", it.coerceAtLeast(1L)) }
+                        }
+                    }
+                }
+            }
+            sanitized.researcherNotes?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                payload["researcherNotes"] = it.take(8000)
+            }
+
+            ref.set(payload).await()
+            Result.success(resolvedId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    open suspend fun updatePreviousStudy(
+        userId: String,
+        projectId: String,
+        record: PreviousStudyRecord
+    ): Result<Unit> {
+        val resolvedId = record.resolvedStudyId()
+        val path = "users/$userId/projects/$projectId/previous_studies/$resolvedId"
+        return try {
+            val uid = requireUserId(userId)
+            require(resolvedId.isNotBlank()) { "معرف الدراسة السابقة مطلوب للتحديث." }
+            val sanitized = PreviousStudiesEngine.sanitizeStudyRecord(record)
+            val cleanTitle = sanitized.title.trim().take(300)
+            require(cleanTitle.isNotEmpty()) { "يرجى إدخال عنوان الدراسة السابقة." }
+
+            val updates = mutableMapOf<String, Any>(
+                "sourceId" to sanitized.sourceId.trim().take(128),
+                "author" to sanitized.author.trim().take(200),
+                "title" to cleanTitle,
+                "institution" to sanitized.institution.trim().take(240),
+                "year" to sanitized.year.trim().take(40),
+                "researchTopic" to sanitized.researchTopic.trim().take(1000),
+                "researchQuestion" to sanitized.researchQuestion.trim().take(2000),
+                "sourcesUsed" to sanitized.sourcesUsed.map { it.trim().take(300) }.filter { it.isNotEmpty() }.take(80),
+                "fullTextAvailable" to sanitized.fullTextAvailable,
+                "analysisStatus" to sanitized.analysisStatus,
+                "findingsAlignment" to sanitized.alignmentEnum().name,
+                "identifiedGaps" to sanitized.identifiedGaps.map { it.trim().take(600) }.filter { it.isNotEmpty() }.take(30),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (!sanitized.fullTextAvailable) {
+                updates["methodology"] = FieldValue.delete()
+                updates["mainFindings"] = FieldValue.delete()
+            } else {
+                val meth = sanitized.methodology
+                if (meth != null) updates["methodology"] = meth.take(4000)
+                else updates["methodology"] = FieldValue.delete()
+
+                val findings = sanitized.mainFindings
+                if (findings != null) {
+                    updates["mainFindings"] = findings.map { f ->
+                        mutableMapOf<String, Any>(
+                            "findingText" to f.findingText.take(1200),
+                            "passageId" to f.passageId.take(128)
+                        ).apply {
+                            f.pageNumber?.let { put("pageNumber", it.coerceAtLeast(1L)) }
+                        }
+                    }
+                } else {
+                    updates["mainFindings"] = FieldValue.delete()
+                }
+            }
+            val notes = sanitized.researcherNotes?.trim()?.takeIf { it.isNotEmpty() }
+            if (notes != null) {
+                updates["researcherNotes"] = notes.take(8000)
+            } else {
+                updates["researcherNotes"] = FieldValue.delete()
+            }
+
+            db.collection("users").document(uid)
+                .collection("projects").document(projectId)
+                .collection("previous_studies").document(resolvedId)
+                .update(updates)
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    open suspend fun deletePreviousStudy(
+        userId: String,
+        projectId: String,
+        studyId: String
+    ): Result<Unit> {
+        val path = "users/$userId/projects/$projectId/previous_studies/$studyId"
+        return try {
+            val uid = requireUserId(userId)
+            require(studyId.isNotBlank())
+            db.collection("users").document(uid)
+                .collection("projects").document(projectId)
+                .collection("previous_studies").document(studyId)
+                .delete()
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- 5D. Comparative Research Orchestration (Prompt 7 Part B — الباب 16) ---
+
+    open fun observeComparativeAnalyses(
+        userId: String,
+        projectId: String
+    ): Flow<List<ComparativeAnalysisSession>> {
+        if (userId.isBlank() || projectId.isBlank()) {
+            return flowOf(emptyList())
+        }
+        val path = "users/$userId/projects/$projectId/comparative_analyses"
+        return safeSnapshotFlow(
+            uid = userId,
+            path = path,
+            opType = OperationType.LIST,
+            upstream = db.collection("users").document(userId)
+                .collection("projects").document(projectId)
+                .collection("comparative_analyses")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        ComparativeAnalysisSession::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.updatedAt?.seconds ?: it.createdAt?.seconds ?: 0L }
+                }
+        )
+    }
+
+    open suspend fun saveComparativeAnalysis(
+        userId: String,
+        projectId: String,
+        session: ComparativeAnalysisSession
+    ): Result<String> {
+        val resolvedId = session.resolvedComparisonId().ifBlank {
+            db.collection("users").document(userId)
+                .collection("projects").document(projectId)
+                .collection("comparative_analyses").document().id
+        }
+        val path = "users/$userId/projects/$projectId/comparative_analyses/$resolvedId"
+        return try {
+            val uid = requireUserId(userId)
+            val cleanQuestion = session.comparativeQuestion.trim().take(2000)
+            require(cleanQuestion.isNotEmpty()) { "يرجى إدخال المسألة المقارنة." }
+            require(session.legalAnalysisId.isNotBlank() && session.islamicAnalysisId.isNotBlank()) {
+                "يُشترط ربط المقارنة بمعرّف تحليل قانوني ومعرّف تحليل شرعي مستقلين."
+            }
+
+            val ref = db.collection("users").document(uid)
+                .collection("projects").document(projectId)
+                .collection("comparative_analyses").document(resolvedId)
+
+            val mappingsPayload = session.terminologyMappings.take(20).map { m ->
+                mapOf(
+                    "legalTerm" to m.legalTerm.trim().take(200),
+                    "islamicTerm" to m.islamicTerm.trim().take(200),
+                    "scopeDifference" to m.scopeDifference.trim().take(1000),
+                    "projectionWarning" to m.projectionWarning.trim().take(600)
+                )
+            }
+
+            fun mapPoints(points: List<com.example.domain.model.ComparativePoint>): List<Map<String, Any>> =
+                points.take(20).map { pt ->
+                    mutableMapOf<String, Any>(
+                        "title" to pt.title.trim().take(300),
+                        "legalPositionSummary" to pt.legalPositionSummary.trim().take(1200),
+                        "islamicPositionSummary" to pt.islamicPositionSummary.trim().take(1200),
+                        "legalPassageIds" to pt.legalPassageIds.distinct().take(20).map { it.take(128) },
+                        "islamicPassageIds" to pt.islamicPassageIds.distinct().take(20).map { it.take(128) }
+                    ).apply {
+                        pt.divergenceCause?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                            put("divergenceCause", it.take(800))
+                        }
+                    }
+                }
+
+            val payload = mutableMapOf<String, Any>(
+                "comparisonId" to resolvedId,
+                "userId" to uid,
+                "projectId" to projectId,
+                "comparativeQuestion" to cleanQuestion,
+                "legalSubQuestion" to session.legalSubQuestion.trim().take(2000),
+                "islamicSubQuestion" to session.islamicSubQuestion.trim().take(2000),
+                "legalAnalysisId" to session.legalAnalysisId.trim().take(128),
+                "islamicAnalysisId" to session.islamicAnalysisId.trim().take(128),
+                "legalSourceSummary" to session.legalSourceSummary.trim().take(1000),
+                "islamicSourceSummary" to session.islamicSourceSummary.trim().take(1000),
+                "terminologyMappings" to mappingsPayload,
+                "pointsOfAgreement" to mapPoints(session.pointsOfAgreement),
+                "pointsOfDifference" to mapPoints(session.pointsOfDifference),
+                "comparativeSynthesis" to session.comparativeSynthesis.trim().take(20000),
+                "methodologicalWarnings" to session.methodologicalWarnings.take(25).map { it.trim().take(600) }.filter { it.isNotEmpty() },
+                "hasSufficientEvidence" to session.hasSufficientEvidence,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            session.researcherConclusion?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                payload["researcherConclusion"] = it.take(8000)
+            }
+
+            ref.set(payload).await()
+            Result.success(resolvedId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    open suspend fun updateComparativeConclusion(
+        userId: String,
+        projectId: String,
+        comparisonId: String,
+        conclusion: String
+    ): Result<Unit> {
+        val path = "users/$userId/projects/$projectId/comparative_analyses/$comparisonId"
+        return try {
+            val uid = requireUserId(userId)
+            require(comparisonId.isNotBlank())
+            val updates = mutableMapOf<String, Any>(
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val cleanConclusion = conclusion.trim().take(8000)
+            updates["researcherConclusion"] = if (cleanConclusion.isNotEmpty()) {
+                cleanConclusion
+            } else {
+                FieldValue.delete()
+            }
+            db.collection("users").document(uid)
+                .collection("projects").document(projectId)
+                .collection("comparative_analyses").document(comparisonId)
+                .update(updates)
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    open suspend fun deleteComparativeAnalysis(
+        userId: String,
+        projectId: String,
+        comparisonId: String
+    ): Result<Unit> {
+        val path = "users/$userId/projects/$projectId/comparative_analyses/$comparisonId"
+        return try {
+            val uid = requireUserId(userId)
+            require(comparisonId.isNotBlank())
+            db.collection("users").document(uid)
+                .collection("projects").document(projectId)
+                .collection("comparative_analyses").document(comparisonId)
+                .delete()
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
     // --- 6. Supervisor Notes ---
 
     open fun observeSupervisorNotes(userId: String, projectId: String): Flow<List<SupervisorNote>> {
@@ -2476,7 +2829,9 @@ open class ResearchRepository(
             "ai_logs",
             "retrieval_sessions",
             "legal_analyses",
-            "islamic_analyses"
+            "islamic_analyses",
+            "previous_studies",
+            "comparative_analyses"
         )
 
         fun countWords(text: String): Long {

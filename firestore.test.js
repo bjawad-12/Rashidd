@@ -1,10 +1,13 @@
+import { createRequire } from "node:module";
+import { test, before, after, beforeEach } from "node:test";
+import fs from "node:fs";
+
+const require = createRequire(import.meta.url);
 const {
   initializeTestEnvironment,
   assertFails,
   assertSucceeds,
 } = require("@firebase/rules-unit-testing");
-const { test, before, after, beforeEach } = require("node:test");
-const fs = require("node:fs");
 
 let testEnv;
 const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
@@ -1925,7 +1928,316 @@ test("Prompt 6 Cross-engine isolation blocks legalSourceClass on Islamic sources
   );
 });
 
+test("Prompt 7 Part A PreviousStudies enforces METADATA_ONLY integrity, owner CRUD, and cross-user isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const now = new Date(Date.now() - 2000);
 
+  const projRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("projects")
+    .doc("proj_prev_1");
+  await assertSucceeds(projRef.set(validProjectPayload(ALICE_UID)));
 
+  // 1. Rejects fullTextAvailable=false with methodology or mainFindings or non-METADATA_ONLY status
+  const badMetaRef = projRef.collection("previous_studies").doc("ps_bad_meta");
+  await assertFails(
+    badMetaRef.set({
+      studyId: "ps_bad_meta",
+      userId: ALICE_UID,
+      projectId: "proj_prev_1",
+      sourceId: "src_1",
+      author: "باحث",
+      title: "دراسة بدون نص كامل",
+      institution: "جامعة تونس",
+      year: "2022",
+      researchTopic: "العقد الإلكتروني",
+      researchQuestion: "ما أثر الرقمنة؟",
+      methodology: "منهج مقارن مزعوم",
+      sourcesUsed: [],
+      fullTextAvailable: false,
+      analysisStatus: "METADATA_ONLY",
+      findingsAlignment: "UNASSESSED",
+      identifiedGaps: [],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    badMetaRef.set({
+      studyId: "ps_bad_meta",
+      userId: ALICE_UID,
+      projectId: "proj_prev_1",
+      sourceId: "src_1",
+      author: "باحث",
+      title: "دراسة بحالة غير مطابقة",
+      institution: "جامعة تونس",
+      year: "2022",
+      researchTopic: "العقد الإلكتروني",
+      researchQuestion: "ما أثر الرقمنة؟",
+      sourcesUsed: [],
+      fullTextAvailable: false,
+      analysisStatus: "FULLTEXT_ANALYZED",
+      findingsAlignment: "UNASSESSED",
+      identifiedGaps: [],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
 
+  // 2. Valid metadata-only study create succeeds
+  const metaRef = projRef.collection("previous_studies").doc("ps_meta_ok");
+  await assertSucceeds(
+    metaRef.set({
+      studyId: "ps_meta_ok",
+      userId: ALICE_UID,
+      projectId: "proj_prev_1",
+      sourceId: "src_1",
+      author: "د. كريم المنصوري",
+      title: "حماية المستهلك في المعاملات الرقمية",
+      institution: "جامعة منوبة",
+      year: "2022",
+      researchTopic: "المعاملات الرقمية",
+      researchQuestion: "كيف يحمي القانون التونسي المستهلك الرقمي؟",
+      sourcesUsed: ["مجلة الالتزامات والعقود"],
+      fullTextAvailable: false,
+      analysisStatus: "METADATA_ONLY",
+      findingsAlignment: "UNASSESSED",
+      identifiedGaps: [],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
 
+  // 3. Valid full-text analyzed study create & update succeeds
+  const fullRef = projRef.collection("previous_studies").doc("ps_full_1");
+  await assertSucceeds(
+    fullRef.set({
+      studyId: "ps_full_1",
+      userId: ALICE_UID,
+      projectId: "proj_prev_1",
+      sourceId: "src_2",
+      author: "د. سلمى بن علي",
+      title: "التوقيع الإلكتروني في الفقه والقانون",
+      institution: "جامعة الزيتونة",
+      year: "2023",
+      researchTopic: "التوقيع الإلكتروني",
+      researchQuestion: "ما مدى حجية التوقيع الإلكتروني؟",
+      methodology: "منهج تحليلي مقارن",
+      mainFindings: [
+        { findingText: "توافق القواعد العامة مع التوقيع الموثوق", passageId: "psg_2", pageNumber: 15 },
+      ],
+      sourcesUsed: ["القانون التونسي عدد 83 لسنة 2000"],
+      fullTextAvailable: true,
+      analysisStatus: "FULLTEXT_ANALYZED",
+      findingsAlignment: "AGREEMENT",
+      identifiedGaps: ["قلة التطبيقات القضائية في العقود الذكية"],
+      researcherNotes: "مرجع أساسي للفصل الثاني",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    fullRef.update({
+      findingsAlignment: "PARTIAL",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Updating fullTextAvailable to false while leaving methodology fails
+  await assertFails(
+    fullRef.update({
+      fullTextAvailable: false,
+      analysisStatus: "METADATA_ONLY",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // 4. Rejects orphaned previous_study on nonexistent project
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("projects")
+      .doc("nonexistent_proj")
+      .collection("previous_studies")
+      .doc("ps_orphan")
+      .set({
+        studyId: "ps_orphan",
+        userId: ALICE_UID,
+        projectId: "nonexistent_proj",
+        sourceId: "src_1",
+        author: "باحث",
+        title: "دراسة يتيمة",
+        institution: "",
+        year: "2020",
+        researchTopic: "",
+        researchQuestion: "",
+        sourcesUsed: [],
+        fullTextAvailable: false,
+        analysisStatus: "METADATA_ONLY",
+        findingsAlignment: "UNASSESSED",
+        identifiedGaps: [],
+        createdAt: now,
+        updatedAt: now,
+      })
+  );
+
+  // 5. Unauthenticated & cross-user isolation
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("projects").doc("proj_prev_1").collection("previous_studies").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("projects").doc("proj_prev_1").collection("previous_studies").doc("ps_full_1").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("projects").doc("proj_prev_1").collection("previous_studies").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("projects").doc("proj_prev_1").collection("previous_studies").doc("ps_full_1").delete()
+  );
+
+  // Owner read & delete succeed
+  await assertSucceeds(projRef.collection("previous_studies").get());
+  await assertSucceeds(metaRef.delete());
+});
+
+test("Prompt 7 Part B ComparativeAnalyses enforces linked independent analyses, immutable IDs, and owner-only access", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const now = new Date(Date.now() - 2000);
+
+  const projRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("projects")
+    .doc("proj_comp_1");
+  await assertSucceeds(projRef.set(validProjectPayload(ALICE_UID)));
+
+  // 1. Rejects comparative analysis without both legalAnalysisId and islamicAnalysisId
+  const missingRef = projRef.collection("comparative_analyses").doc("cmp_missing_id");
+  await assertFails(
+    missingRef.set({
+      comparisonId: "cmp_missing_id",
+      userId: ALICE_UID,
+      projectId: "proj_comp_1",
+      comparativeQuestion: "ضمانات التعاقد الإلكتروني",
+      legalSubQuestion: "أحكام التوقيع الإلكتروني في القانون التونسي",
+      islamicSubQuestion: "حكم التعاقد بوسائل الاتصال في الفقه الإسلامي",
+      legalAnalysisId: "leg_1",
+      islamicAnalysisId: "",
+      legalSourceSummary: "ملخص قانوني",
+      islamicSourceSummary: "ملخص شرعي",
+      terminologyMappings: [],
+      pointsOfAgreement: [],
+      pointsOfDifference: [],
+      comparativeSynthesis: "تركيب مقارن",
+      methodologicalWarnings: ["ضابط عدم الإسقاط الاصطلاحي"],
+      hasSufficientEvidence: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 2. Valid create succeeds
+  const compRef = projRef.collection("comparative_analyses").doc("cmp_ok_1");
+  await assertSucceeds(
+    compRef.set({
+      comparisonId: "cmp_ok_1",
+      userId: ALICE_UID,
+      projectId: "proj_comp_1",
+      comparativeQuestion: "حجية التعاقد الإلكتروني بين القانون التونسي والفقه المالكي",
+      legalSubQuestion: "شروط التوقيع الإلكتروني الموثوق في القانون التونسي",
+      islamicSubQuestion: "انعقاد البيع بالمراسلة في المذهب المالكي",
+      legalAnalysisId: "leg_session_1",
+      islamicAnalysisId: "isl_session_1",
+      legalSourceSummary: "القانون عدد 83 لسنة 2000",
+      islamicSourceSummary: "المختصر الفقهي",
+      terminologyMappings: [
+        {
+          legalTerm: "التوقيع الإلكتروني الموثوق",
+          islamicTerm: "الشهادة والكتابة المستبينة المرسومة",
+          scopeDifference: "توثيق رقمي تشريعي مقابل ضابط الاستيثاق الفقهي",
+          projectionWarning: "لا يُسقط المصطلح القانوني على الفقه دون تمييز",
+        },
+      ],
+      pointsOfAgreement: [
+        {
+          title: "توثيق الإرادة ومنع الغرر",
+          legalPositionSummary: "اشتراط الثقة والسلامة في الإمضاء",
+          islamicPositionSummary: "اعتبار الكتابة الموثقة مع انتفاء الجهالة",
+          legalPassageIds: ["p_leg_1"],
+          islamicPassageIds: ["p_isl_1"],
+        },
+      ],
+      pointsOfDifference: [],
+      comparativeSynthesis: "تلاقي وظيفي في التوثيق مع اختلاف الأساس التشريعي والفقهي.",
+      methodologicalWarnings: ["ضابط عدم الإسقاط الاصطلاحي"],
+      hasSufficientEvidence: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 3. Updating researcherConclusion succeeds; tampering with linked analysis IDs fails
+  await assertSucceeds(
+    compRef.update({
+      researcherConclusion: "الخلاصة المقارنة المعتمدة من الباحث.",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    compRef.update({
+      legalAnalysisId: "tampered_leg_id",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // 4. Rejects orphan on nonexistent project & denies Bob / unauthenticated
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("projects")
+      .doc("nonexistent_proj")
+      .collection("comparative_analyses")
+      .doc("cmp_orphan")
+      .set({
+        comparisonId: "cmp_orphan",
+        userId: ALICE_UID,
+        projectId: "nonexistent_proj",
+        comparativeQuestion: "سؤال",
+        legalSubQuestion: "",
+        islamicSubQuestion: "",
+        legalAnalysisId: "leg_1",
+        islamicAnalysisId: "isl_1",
+        legalSourceSummary: "",
+        islamicSourceSummary: "",
+        terminologyMappings: [],
+        pointsOfAgreement: [],
+        pointsOfDifference: [],
+        comparativeSynthesis: "",
+        methodologicalWarnings: [],
+        hasSufficientEvidence: false,
+        createdAt: now,
+        updatedAt: now,
+      })
+  );
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("projects").doc("proj_comp_1").collection("comparative_analyses").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("projects").doc("proj_comp_1").collection("comparative_analyses").doc("cmp_ok_1").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("projects").doc("proj_comp_1").collection("comparative_analyses").doc("cmp_ok_1").delete()
+  );
+
+  // 5. Owner read & delete succeed
+  await assertSucceeds(projRef.collection("comparative_analyses").get());
+  await assertSucceeds(compRef.delete());
+});

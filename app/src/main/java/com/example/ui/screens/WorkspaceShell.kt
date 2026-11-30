@@ -17,7 +17,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.CompareArrows
 import androidx.compose.material.icons.automirrored.filled.ListAlt
+import androidx.compose.material.icons.automirrored.filled.ManageSearch
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Badge
@@ -27,7 +29,6 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material.icons.filled.Gavel
-import androidx.compose.material.icons.filled.ManageSearch
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Output
 import androidx.compose.material.icons.filled.School
@@ -79,10 +80,11 @@ enum class WorkspaceModule(val labelAr: String, val icon: ImageVector) {
     EDITOR("محرر المتن", Icons.Default.Description),
     FOOTNOTES("الهوامش والمراجع", Icons.Default.FormatQuote),
     SOURCES("المصادر", Icons.Default.Book),
-    RETRIEVAL("البحث العلمي", Icons.Default.ManageSearch),
+    RETRIEVAL("البحث العلمي", Icons.AutoMirrored.Filled.ManageSearch),
     TUNISIAN_LAW("القانون التونسي", Icons.Default.Gavel),
     ISLAMIC_RESEARCH("العلوم الإسلامية", Icons.AutoMirrored.Filled.MenuBook),
-    PRIOR_STUDIES("الدراسات السابقة", Icons.AutoMirrored.Filled.ListAlt),
+    COMPARATIVE_RESEARCH("البحث المقارن", Icons.AutoMirrored.Filled.CompareArrows),
+    PREVIOUS_STUDIES("الدراسات السابقة", Icons.AutoMirrored.Filled.ListAlt),
     SUPERVISOR_NOTES("ملاحظات المشرف", Icons.Default.EditNote),
     INTEGRITY_REVIEW("النزاهة والمراجعة", Icons.Default.VerifiedUser),
     EXPORT("الإخراج النهائي", Icons.Default.Output)
@@ -156,6 +158,15 @@ fun WorkspaceShell(
     val islamicRejectedPassageIds by viewModel.islamicRejectedPassageIds.collectAsStateWithLifecycle()
     val islamicAnalysisState by viewModel.islamicAnalysisState.collectAsStateWithLifecycle()
     val isSearchingIslamic by viewModel.isSearchingIslamic.collectAsStateWithLifecycle()
+    val previousStudiesState by viewModel.previousStudiesState.collectAsStateWithLifecycle()
+    val previousStudyComparisonTable by viewModel.previousStudyComparisonTable.collectAsStateWithLifecycle()
+    val minGapAnalysisStudies by viewModel.minGapAnalysisStudies.collectAsStateWithLifecycle()
+    val gapAnalysisState by viewModel.gapAnalysisState.collectAsStateWithLifecycle()
+    val comparativeAnalysesState by viewModel.comparativeAnalysesState.collectAsStateWithLifecycle()
+    val selectedLegalSessionForComparison by viewModel.selectedLegalSessionForComparison.collectAsStateWithLifecycle()
+    val selectedIslamicSessionForComparison by viewModel.selectedIslamicSessionForComparison.collectAsStateWithLifecycle()
+    val comparativeReadiness by viewModel.comparativeReadiness.collectAsStateWithLifecycle()
+    val comparativeAnalysisState by viewModel.comparativeAnalysisState.collectAsStateWithLifecycle()
 
     LaunchedEffect(message, error) {
         val text = error ?: message
@@ -654,11 +665,60 @@ fun WorkspaceShell(
                                             }
                                         )
 
-                                        WorkspaceModule.PRIOR_STUDIES -> PriorStudiesModule(
-                                            project = loadedProject,
-                                            sources = sources,
-                                            onGoToSources = { currentModule = WorkspaceModule.SOURCES }
-                                        )
+                                        WorkspaceModule.COMPARATIVE_RESEARCH -> {
+                                            val comparativeHistory =
+                                                (comparativeAnalysesState as? UiState.Success)?.data.orEmpty()
+                                            ComparativeResearchModule(
+                                                project = loadedProject,
+                                                legalAnalysesHistory = legalAnalysesHistory,
+                                                islamicAnalysesHistory = islamicAnalysesHistory,
+                                                selectedLegalSession = selectedLegalSessionForComparison,
+                                                selectedIslamicSession = selectedIslamicSessionForComparison,
+                                                readiness = comparativeReadiness,
+                                                legalAnalysisState = legalAnalysisState,
+                                                islamicAnalysisState = islamicAnalysisState,
+                                                comparativeAnalysisState = comparativeAnalysisState,
+                                                comparativeHistory = comparativeHistory,
+                                                isBusy = isBusy,
+                                                onBindLegalSession = viewModel::bindLegalAnalysisForComparison,
+                                                onBindIslamicSession = viewModel::bindIslamicAnalysisForComparison,
+                                                onRunLegalSubAnalysis = { subQ ->
+                                                    viewModel.runLegalSubAnalysisForComparison(loadedProject, subQ)
+                                                },
+                                                onRunIslamicSubAnalysis = { subQ ->
+                                                    viewModel.runIslamicSubAnalysisForComparison(loadedProject, subQ)
+                                                },
+                                                onRunComparativeAnalysis = { q ->
+                                                    viewModel.runComparativeAnalysis(loadedProject, q)
+                                                },
+                                                onUpdateConclusion = viewModel::updateComparativeResearcherConclusion,
+                                                onDeleteComparativeSession = viewModel::deleteComparativeAnalysis,
+                                                onOpenTunisianLawModule = { currentModule = WorkspaceModule.TUNISIAN_LAW },
+                                                onOpenIslamicModule = { currentModule = WorkspaceModule.ISLAMIC_RESEARCH }
+                                            )
+                                        }
+
+                                        WorkspaceModule.PREVIOUS_STUDIES -> {
+                                            val studies = (previousStudiesState as? UiState.Success)?.data.orEmpty()
+                                            PreviousStudiesModule(
+                                                project = loadedProject,
+                                                studies = studies,
+                                                sourceRecords = sourceRecords,
+                                                indexedPassages = indexedPassages,
+                                                comparisonTable = previousStudyComparisonTable,
+                                                minGapStudies = minGapAnalysisStudies,
+                                                gapAnalysisState = gapAnalysisState,
+                                                isBusy = isBusy,
+                                                onSaveStudy = viewModel::saveOrUpdatePreviousStudy,
+                                                onDeleteStudy = viewModel::deletePreviousStudy,
+                                                onUpdateComparisonConclusion = viewModel::updatePreviousStudyComparisonConclusion,
+                                                onSetMinGapStudies = viewModel::setMinGapAnalysisStudies,
+                                                onRunGapAnalysis = { q ->
+                                                    viewModel.requestResearchGapAnalysis(loadedProject, q)
+                                                },
+                                                onGoToSources = { currentModule = WorkspaceModule.SOURCES }
+                                            )
+                                        }
 
                                         WorkspaceModule.SUPERVISOR_NOTES -> SupervisorNotesModule(
                                             notes = notes,

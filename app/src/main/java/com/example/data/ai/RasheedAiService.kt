@@ -2,10 +2,17 @@ package com.example.data.ai
 
 import android.util.Log
 import com.example.domain.model.AiAssistanceMode
+import com.example.domain.model.ArabicTextNormalizer
+import com.example.domain.model.ComparativeAnalysisOutput
+import com.example.domain.model.ComparativePoint
+import com.example.domain.model.ComparativeResearchEngine
+import com.example.domain.model.ComparativeTermMapping
 import com.example.domain.model.DisciplineCategory
 import com.example.domain.model.ExtractedGuidePage
 import com.example.domain.model.ExtractedRuleCategory
+import com.example.domain.model.GapAnalysisResult
 import com.example.domain.model.HeritageNumberingSystem
+import com.example.domain.model.IslamicAnalysisSession
 import com.example.domain.model.IslamicAppliedSource
 import com.example.domain.model.IslamicClaim
 import com.example.domain.model.IslamicClaimType
@@ -17,6 +24,7 @@ import com.example.domain.model.IslamicResearchEngine
 import com.example.domain.model.IslamicRetrievedHit
 import com.example.domain.model.IslamicUncertainty
 import com.example.domain.model.IslamicWorkGenre
+import com.example.domain.model.LegalAnalysisSession
 import com.example.domain.model.LegalAppliedSource
 import com.example.domain.model.LegalClaim
 import com.example.domain.model.LegalMissingEvidence
@@ -27,6 +35,9 @@ import com.example.domain.model.LegalTemporalStatus
 import com.example.domain.model.LegalUncertainty
 import com.example.domain.model.LegalVerificationLevel
 import com.example.domain.model.MadhhabPositionEntry
+import com.example.domain.model.PreviousStudiesEngine
+import com.example.domain.model.PreviousStudyRecord
+import com.example.domain.model.ResearchGapHypothesis
 import com.example.domain.model.ResearchProject
 import com.example.domain.model.RetrievalClaim
 import com.example.domain.model.RetrievalQuotation
@@ -190,6 +201,21 @@ interface RasheedAiService {
         researcherNotes: List<IslamicClaim> = emptyList()
     ): Result<IslamicAnalysisResult> = Result.failure(UnsupportedOperationException("Islamic research analysis is not configured."))
 
+    suspend fun analyzeResearchGaps(
+        project: ResearchProject,
+        query: String,
+        analyzedStudies: List<PreviousStudyRecord>,
+        analyzedPassages: List<SourcePassage>,
+        minRequiredStudies: Int = PreviousStudiesEngine.DEFAULT_MIN_FULLTEXT_STUDIES
+    ): Result<GapAnalysisResult> = Result.failure(UnsupportedOperationException("Research gap analysis is not configured."))
+
+    suspend fun analyzeComparativeQuestion(
+        project: ResearchProject,
+        comparativeQuestion: String,
+        legalSession: LegalAnalysisSession?,
+        islamicSession: IslamicAnalysisSession?
+    ): Result<ComparativeAnalysisOutput> = Result.failure(UnsupportedOperationException("Comparative analysis is not configured."))
+
     suspend fun generateTextEmbedding(
         text: String,
         modelName: String = FirebaseRasheedAiService.EMBEDDING_MODEL_NAME
@@ -207,6 +233,8 @@ class FirebaseRasheedAiService internal constructor(
     private val embeddingInvoker: (suspend (String, String) -> List<Double>?)? = null,
     private val legalAnalysisInvoker: (suspend (String) -> String?)? = null,
     private val islamicAnalysisInvoker: (suspend (String) -> String?)? = null,
+    private val gapAnalysisInvoker: (suspend (String) -> String?)? = null,
+    private val comparativeAnalysisInvoker: (suspend (String) -> String?)? = null,
     private val requestTimeoutMs: Long = REQUEST_TIMEOUT_MS,
     private val retryBackoffMs: List<Long> = RETRY_BACKOFF_MS,
     private val delayFn: suspend (Long) -> Unit = { delay(it) }
@@ -223,6 +251,8 @@ class FirebaseRasheedAiService internal constructor(
         embeddingInvoker = null,
         legalAnalysisInvoker = null,
         islamicAnalysisInvoker = null,
+        gapAnalysisInvoker = null,
+        comparativeAnalysisInvoker = null,
         requestTimeoutMs = REQUEST_TIMEOUT_MS,
         retryBackoffMs = RETRY_BACKOFF_MS,
         delayFn = { delay(it) }
@@ -646,6 +676,104 @@ class FirebaseRasheedAiService internal constructor(
                 responseMimeType = "application/json"
                 responseSchema = islamicResearchSchema
                 temperature = 0.1f
+            },
+            systemInstruction = content {
+                text(RASHEED_SYSTEM_INSTRUCTION)
+            }
+        )
+    }
+
+    private val gapAnalysisSchema = Schema.obj(
+        properties = mapOf(
+            "possibleGaps" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "gapTitle" to Schema.string(description = "عنوان مختصر للفجوة المحتملة بصيغة فرضية"),
+                        "gapDescription" to Schema.string(
+                            description = "وصف الفجوة المحتملة بناء على نصوص الدراسات المحللة فقط دون ادعاء الجدة المطلقة"
+                        ),
+                        "supportingStudyIds" to Schema.array(
+                            items = Schema.string(),
+                            description = "معرفات الدراسات التي استُنتجت منها الفرضية"
+                        )
+                    )
+                ),
+                description = "قائمة الفجوات البحثية المحتملة كفرضيات (HYPOTHESIS)"
+            )
+        )
+    )
+
+    private val gapAnalysisModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = MODEL_NAME,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = gapAnalysisSchema
+                temperature = 0.15f
+            },
+            systemInstruction = content {
+                text(RASHEED_SYSTEM_INSTRUCTION)
+            }
+        )
+    }
+
+    private val comparativeAnalysisSchema = Schema.obj(
+        properties = mapOf(
+            "hasSufficientEvidence" to Schema.boolean(description = "هل تكفي مخرجات المحورين القانوني والشرعي لصياغة مقارنة موثقة؟"),
+            "terminologyMappings" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "legalTerm" to Schema.string(description = "المصطلح في القانون التونسي"),
+                        "islamicTerm" to Schema.string(description = "المصطلح المقابل في الفقه والعلوم الإسلامية"),
+                        "scopeDifference" to Schema.string(description = "بيان الفروق المفهومية ونطاق الإعمال بين المنظومتين"),
+                        "projectionWarning" to Schema.string(description = "تحذير لمنع الإسقاط الاصطلاحي غير الدقيق")
+                    )
+                ),
+                description = "مقابلة المصطلحات بين المنظومتين دون خلط أو إسقاط"
+            ),
+            "pointsOfAgreement" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "title" to Schema.string(description = "عنوان وجه الاتفاق"),
+                        "legalPositionSummary" to Schema.string(description = "موقف القانون التونسي كما ورد في تحليله المستقل"),
+                        "islamicPositionSummary" to Schema.string(description = "موقف الفقه الإسلامي مع بيان المذهب كما ورد في تحليله المستقل"),
+                        "legalPassageIds" to Schema.array(items = Schema.string()),
+                        "islamicPassageIds" to Schema.array(items = Schema.string())
+                    )
+                ),
+                description = "أوجه الاتفاق والتقارب المسندة لمعرفات مقاطع كل محور على حدة"
+            ),
+            "pointsOfDifference" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "title" to Schema.string(description = "عنوان وجه الاختلاف"),
+                        "legalPositionSummary" to Schema.string(description = "موقف القانون التونسي"),
+                        "islamicPositionSummary" to Schema.string(description = "موقف الفقه الإسلامي والمذاهب"),
+                        "divergenceCause" to Schema.string(description = "سبب الاختلاف (تاريخي، تشريعي، أصولي، مقاصدي، أو مذهبي)"),
+                        "legalPassageIds" to Schema.array(items = Schema.string()),
+                        "islamicPassageIds" to Schema.array(items = Schema.string())
+                    ),
+                    optionalProperties = listOf("divergenceCause")
+                ),
+                description = "أوجه الاختلاف مع بيان علل التباين دون تغليب آلي"
+            ),
+            "comparativeSynthesis" to Schema.string(
+                description = "التركيب المقارن الموضوعي الذي يربط بين مخرجات المحورين مع بقاء الحكم النهائي للباحث"
+            ),
+            "methodologicalWarnings" to Schema.array(
+                items = Schema.string(),
+                description = "تحفظات منهجية أو زمنية أو توثيقية إضافية"
+            )
+        )
+    )
+
+    private val comparativeAnalysisModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = MODEL_NAME,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = comparativeAnalysisSchema
+                temperature = 0.15f
             },
             systemInstruction = content {
                 text(RASHEED_SYSTEM_INSTRUCTION)
@@ -1919,6 +2047,325 @@ class FirebaseRasheedAiService internal constructor(
             missingEvidence = missingList,
             hasSufficientEvidence = sufficient,
             heritageDisclaimer = disclaimer
+        )
+    }
+
+    override suspend fun analyzeResearchGaps(
+        project: ResearchProject,
+        query: String,
+        analyzedStudies: List<PreviousStudyRecord>,
+        analyzedPassages: List<SourcePassage>,
+        minRequiredStudies: Int
+    ): Result<GapAnalysisResult> {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isEmpty()) {
+            return Result.failure(
+                RasheedAiException(
+                    category = AiErrorCategory.OTHER,
+                    userMessage = "يرجى تحديد موضوع البحث أو الكلمات المفتاحية لتحليل الفجوة البحثية."
+                )
+            )
+        }
+
+        val eligibility = PreviousStudiesEngine.checkGapAnalysisEligibility(
+            studies = analyzedStudies,
+            minStudies = minRequiredStudies
+        )
+        if (!eligibility.eligible) {
+            return Result.failure(
+                RasheedAiException(
+                    category = AiErrorCategory.OTHER,
+                    userMessage = eligibility.reasonAr
+                        ?: "عدد الدراسات المحللة بالكامل غير كافٍ لتحليل الفجوة."
+                )
+            )
+        }
+
+        val fullTextStudies = eligibility.analyzedStudies
+        val scopedPassages = PreviousStudiesEngine.filterPassagesForGapAnalysis(
+            analyzedStudies = fullTextStudies,
+            allPassages = analyzedPassages
+        )
+        if (scopedPassages.isEmpty()) {
+            return Result.failure(
+                RasheedAiException(
+                    category = AiErrorCategory.OTHER,
+                    userMessage = "لا توجد مقاطع نصية مفهرسة للدراسات المحللة بالكامل؛ يُرجى فهرسة نصوص الدراسات أولاً."
+                )
+            )
+        }
+
+        val keywords = ArabicTextNormalizer.tokenize(cleanQuery, maxTokens = 25)
+            .ifEmpty { listOf(cleanQuery) }
+        val studyBySourceId = fullTextStudies.associateBy { it.sourceId }
+
+        val passagesBlock = scopedPassages.take(40).joinToString("\n\n") { passage ->
+            val st = studyBySourceId[passage.sourceId]
+            val studyId = st?.resolvedStudyId().orEmpty()
+            "[STUDY_ID: $studyId | SOURCE_ID: ${passage.sourceId} | PASSAGE_ID: ${passage.resolvedPassageId()} | الدراسة: ${st?.title ?: passage.documentTitle} | المؤلف: ${st?.author ?: passage.author} | ص ${passage.pageNumber}]\n${passage.text.trim()}"
+        }
+
+        val prompt = """
+            تحليل فرضيات الفجوة البحثية المحتملة لمشروع (${project.title}):
+            استعلام الباحث والكلمات المفتاحية:
+            $cleanQuery
+
+            الدراسات المحللة بالكامل (FULLTEXT_ANALYZED) المشمولة حصراً في هذا الفحص:
+            ${fullTextStudies.joinToString("\n") { "- [STUDY_ID: ${it.resolvedStudyId()}] ${it.title} (${it.author}, ${it.year}) | المنهج: ${it.methodology.orEmpty()}" }}
+
+            مقاطع هذه الدراسات فقط:
+            $passagesBlock
+
+            الضوابط المنهجية الصارمة:
+            1. هذا التطبيق لا يبحث في قواعد البيانات الخارجية (databasesUsed = NONE)، ويعتمد حصراً على مكتبة الباحث المرفقة أعلاه.
+            2. كل فجوة تذكرها هي فرضية احتمالية (HYPOTHESIS) وليست حقيقة قطعية.
+            3. يُمنع منعاً باتاً ادعاء أن الموضوع لم يُدرس من قبل أو أنه جديد تماماً؛ بل يُصاغ بحدود المكتبة المتاحة مع التوصية بالتحقق الخارجي.
+        """.trimIndent()
+
+        return executeWithResilience(tag = "Previous studies gap analysis") {
+            val rawJson = if (gapAnalysisInvoker != null) {
+                gapAnalysisInvoker.invoke(prompt)
+            } else {
+                gapAnalysisModel.generateContent(prompt).text
+            } ?: throw IllegalStateException("أعاد النموذج استجابة فارغة.")
+
+            parseAndVerifyGapAnalysis(
+                rawJson = rawJson,
+                analyzedStudies = fullTextStudies,
+                keywordsUsed = keywords
+            )
+        }
+    }
+
+    internal fun parseAndVerifyGapAnalysis(
+        rawJson: String,
+        analyzedStudies: List<PreviousStudyRecord>,
+        keywordsUsed: List<String>
+    ): GapAnalysisResult {
+        val json = JSONObject(rawJson)
+        val gapsArr = json.optJSONArray("possibleGaps")
+        val rawGaps = buildList {
+            if (gapsArr != null) {
+                for (i in 0 until gapsArr.length()) {
+                    val obj = gapsArr.optJSONObject(i) ?: continue
+                    val title = obj.optString("gapTitle").trim()
+                    val desc = obj.optString("gapDescription").trim()
+                    val idsArr = obj.optJSONArray("supportingStudyIds")
+                    val ids = buildList {
+                        if (idsArr != null) {
+                            for (j in 0 until idsArr.length()) {
+                                val sid = idsArr.optString(j).trim()
+                                if (sid.isNotBlank()) add(sid)
+                            }
+                        }
+                    }
+                    if (title.isNotBlank() || desc.isNotBlank()) {
+                        add(
+                            ResearchGapHypothesis(
+                                gapTitle = title,
+                                gapDescription = desc,
+                                supportingStudyIds = ids
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        return PreviousStudiesEngine.sanitizeGapAnalysisResult(
+            analyzedStudies = analyzedStudies,
+            keywordsUsed = keywordsUsed,
+            rawGaps = rawGaps
+        )
+    }
+
+    override suspend fun analyzeComparativeQuestion(
+        project: ResearchProject,
+        comparativeQuestion: String,
+        legalSession: LegalAnalysisSession?,
+        islamicSession: IslamicAnalysisSession?
+    ): Result<ComparativeAnalysisOutput> {
+        val cleanQuestion = comparativeQuestion.trim()
+        if (cleanQuestion.isEmpty()) {
+            return Result.failure(
+                RasheedAiException(
+                    category = AiErrorCategory.OTHER,
+                    userMessage = "يرجى كتابة الإشكالية أو المسألة المقارنة أولاً."
+                )
+            )
+        }
+
+        val readiness = ComparativeResearchEngine.checkOrchestrationReadiness(
+            legalSession = legalSession,
+            islamicSession = islamicSession
+        )
+        if (!readiness.ready || legalSession == null || islamicSession == null) {
+            return Result.failure(
+                RasheedAiException(
+                    category = AiErrorCategory.OTHER,
+                    userMessage = readiness.reasonAr ?: ComparativeResearchEngine.BOTH_SIDES_REQUIRED_MESSAGE
+                )
+            )
+        }
+
+        val legalSourcesBlock = legalSession.appliedSources.joinToString("\n") { src ->
+            "- [LEGAL_PASSAGE_ID: ${src.passageId}] ${src.documentTitle} | التصنيف: ${src.sourceClassEnum()?.labelAr ?: src.sourceClass} (مرتبة ${src.sourceClassEnum()?.priorityTier ?: "?"}) | الحالة الزمنية: ${src.temporalStatusEnum().labelAr} | ص ${src.pageNumber} | الصلة: ${src.relevance}"
+        }.ifBlank { "- لا توجد مقاطع قانونية مسجلة" }
+
+        val legalClaimsBlock = legalSession.claims.joinToString("\n") { c ->
+            "- [${c.statementKind}] ${c.claimText} | مقاطع: ${c.supportingPassageIds.ifEmpty { c.passageIds }.joinToString(",")}"
+        }.ifBlank { "- لا توجد تقارير قانونية مفصلة" }
+
+        val islamicSourcesBlock = islamicSession.appliedSources.joinToString("\n") { src ->
+            val madhhabLabel = IslamicMadhhab.fromRaw(src.madhhab)?.labelAr ?: src.madhhab
+            val layerLabel = IslamicPassageLabel.fromRaw(src.sourceLabel).labelAr
+            "- [ISLAMIC_PASSAGE_ID: ${src.passageId}] ${src.documentTitle} | المذهب: $madhhabLabel | الطبقة: $layerLabel | ${src.pageDisplayLabel} | الصلة: ${src.relevance}"
+        }.ifBlank { "- لا توجد مقاطع شرعية مسجلة" }
+
+        val madhhabPositionsBlock = islamicSession.madhhabPositions.joinToString("\n") { p ->
+            val madhhabLabel = IslamicMadhhab.fromRaw(p.madhhab)?.labelAr ?: p.madhhab
+            "- [$madhhabLabel / ${p.scholarOrSource}] ${p.positionText} | مقاطع: ${p.supportingPassageIds.joinToString(",")}"
+        }.ifBlank { "- لا توجد أقوال مذهبية مجدولة" }
+
+        val disagreementsBlock = islamicSession.disagreements.joinToString("\n") { d ->
+            "- [${d.scope}] ${d.issue}: ${d.positions.joinToString(" | ")} (مقاطع: ${d.passageIds.joinToString(",")})"
+        }.ifBlank { "- لا يوجد خلاف فقهي مرصود" }
+
+        val prompt = """
+            البحث المقارن المنسّق بين القانون التونسي والعلوم الإسلامية (الباب 16) — مشروع: ${project.title}
+            الإشكالية المقارنة الجامعة:
+            $cleanQuestion
+
+            === المحور 1: مخرجات محرك القانون التونسي المستقل (ID: ${legalSession.resolvedAnalysisId()}) ===
+            السؤال القانوني التونسي: ${legalSession.legalQuestion}
+            الخلاصة القانونية: ${legalSession.analysisNarrative}
+            المصادر القانونية المطبقة:
+            $legalSourcesBlock
+            النتائج القانونية المصنفة:
+            $legalClaimsBlock
+
+            === المحور 2: مخرجات محرك العلوم الإسلامية المستقل (ID: ${islamicSession.resolvedAnalysisId()}) ===
+            المسألة الشرعية: ${islamicSession.researchQuestion}
+            الخلاصة الشرعية: ${islamicSession.analysisNarrative}
+            المصادر الشرعية والتراثية المطبقة:
+            $islamicSourcesBlock
+            أقوال المذاهب والعلماء:
+            $madhhabPositionsBlock
+            مواضع الخلاف الفقهي المحفوظة:
+            $disagreementsBlock
+
+            القواعد الصارمة للتركيب المقارن:
+            1. تمنع المقارنة من دمج المحورين أو تجاوز مخرجات كل محرك؛ انطلق فقط مما ثبت في المحور 1 والمحور 2 أعلاه.
+            2. التزم بضابط عدم الإسقاط الاصطلاحي: بيّن في terminologyMappings الفروق المفهومية بين المصطلح التشريعي التونسي والمصطلح الفقهي التراثي وحذّر من الإسقاط.
+            3. افصل في pointsOfAgreement و pointsOfDifference بين ما يرجع إلى legalPassageIds (من المحور 1 فقط) وما يرجع إلى islamicPassageIds (من المحور 2 فقط).
+            4. لا ترجّح آلياً بين المذاهب ولا تغفل التحفظات الزمنية في القانون التونسي ولا تحفظات الترقيم التراثي في المصادر الشرعية.
+            5. اذكر أسباب التباين (تشريعية، أصولية، مقاصدية، تاريخية، مذهبية) بموضوعية مع إبقاء الترجيح والخاتمة بيد الباحث.
+        """.trimIndent()
+
+        return executeWithResilience(tag = "Comparative orchestration analysis") {
+            val rawJson = if (comparativeAnalysisInvoker != null) {
+                comparativeAnalysisInvoker.invoke(prompt)
+            } else {
+                comparativeAnalysisModel.generateContent(prompt).text
+            } ?: throw IllegalStateException("أعاد النموذج استجابة فارغة.")
+
+            parseAndVerifyComparativeResult(
+                rawJson = rawJson,
+                comparativeQuestion = cleanQuestion,
+                legalSession = legalSession,
+                islamicSession = islamicSession
+            )
+        }
+    }
+
+    internal fun parseAndVerifyComparativeResult(
+        rawJson: String,
+        comparativeQuestion: String,
+        legalSession: LegalAnalysisSession,
+        islamicSession: IslamicAnalysisSession
+    ): ComparativeAnalysisOutput {
+        val json = JSONObject(rawJson)
+        val hasEvidenceFlag = json.optBoolean("hasSufficientEvidence", true)
+
+        val mapArr = json.optJSONArray("terminologyMappings")
+        val rawMappings = buildList {
+            if (mapArr != null) {
+                for (i in 0 until mapArr.length()) {
+                    val obj = mapArr.optJSONObject(i) ?: continue
+                    add(
+                        ComparativeTermMapping(
+                            legalTerm = obj.optString("legalTerm").trim(),
+                            islamicTerm = obj.optString("islamicTerm").trim(),
+                            scopeDifference = obj.optString("scopeDifference").trim(),
+                            projectionWarning = obj.optString("projectionWarning").trim()
+                        )
+                    )
+                }
+            }
+        }
+
+        fun parsePointsArray(key: String): List<ComparativePoint> {
+            val arr = json.optJSONArray(key) ?: return emptyList()
+            return buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val lIdsArr = obj.optJSONArray("legalPassageIds")
+                    val lIds = buildList {
+                        if (lIdsArr != null) {
+                            for (j in 0 until lIdsArr.length()) {
+                                val s = lIdsArr.optString(j).trim()
+                                if (s.isNotBlank()) add(s)
+                            }
+                        }
+                    }
+                    val iIdsArr = obj.optJSONArray("islamicPassageIds")
+                    val iIds = buildList {
+                        if (iIdsArr != null) {
+                            for (j in 0 until iIdsArr.length()) {
+                                val s = iIdsArr.optString(j).trim()
+                                if (s.isNotBlank()) add(s)
+                            }
+                        }
+                    }
+                    val cause = obj.optString("divergenceCause").trim()
+                        .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+                    add(
+                        ComparativePoint(
+                            title = obj.optString("title").trim(),
+                            legalPositionSummary = obj.optString("legalPositionSummary").trim(),
+                            islamicPositionSummary = obj.optString("islamicPositionSummary").trim(),
+                            divergenceCause = cause,
+                            legalPassageIds = lIds,
+                            islamicPassageIds = iIds
+                        )
+                    )
+                }
+            }
+        }
+
+        val rawAgreements = parsePointsArray("pointsOfAgreement")
+        val rawDifferences = parsePointsArray("pointsOfDifference")
+        val rawSynthesis = json.optString("comparativeSynthesis").trim()
+
+        val warnArr = json.optJSONArray("methodologicalWarnings")
+        val rawWarnings = buildList {
+            if (warnArr != null) {
+                for (i in 0 until warnArr.length()) {
+                    val s = warnArr.optString(i).trim()
+                    if (s.isNotBlank()) add(s)
+                }
+            }
+        }
+
+        return ComparativeResearchEngine.sanitizeComparativeResult(
+            comparativeQuestion = comparativeQuestion,
+            legalSession = legalSession,
+            islamicSession = islamicSession,
+            rawMappings = rawMappings,
+            rawAgreements = rawAgreements,
+            rawDifferences = rawDifferences,
+            rawSynthesis = rawSynthesis,
+            rawWarnings = rawWarnings,
+            hasSufficientEvidenceFlag = hasEvidenceFlag
         )
     }
 

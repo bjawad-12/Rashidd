@@ -491,6 +491,64 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidPreviousStudyRecord(data, userId, projectId, studyId) {
+      return data.userId == userId &&
+             data.projectId == projectId &&
+             data.studyId == studyId &&
+             data.sourceId is string && data.sourceId.size() <= 128 &&
+             data.author is string && data.author.size() <= 200 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 300 &&
+             data.institution is string && data.institution.size() <= 240 &&
+             data.year is string && data.year.size() <= 40 &&
+             data.researchTopic is string && data.researchTopic.size() <= 1000 &&
+             data.researchQuestion is string && data.researchQuestion.size() <= 2000 &&
+             data.sourcesUsed is list && data.sourcesUsed.size() <= 80 &&
+             (data.sourcesUsed.size() == 0 || data.sourcesUsed[0] is string) &&
+             data.fullTextAvailable is bool &&
+             data.analysisStatus in ['METADATA_ONLY', 'ABSTRACT_ANALYZED', 'FULLTEXT_ANALYZED'] &&
+             data.findingsAlignment in ['UNASSESSED', 'AGREEMENT', 'PARTIAL', 'DISAGREEMENT'] &&
+             data.identifiedGaps is list && data.identifiedGaps.size() <= 30 &&
+             (data.identifiedGaps.size() == 0 || data.identifiedGaps[0] is string) &&
+             validOptString(data, 'researcherNotes', 8000) &&
+             (
+               (data.fullTextAvailable == false &&
+                !('methodology' in data) &&
+                !('mainFindings' in data) &&
+                data.analysisStatus == 'METADATA_ONLY') ||
+               (data.fullTextAvailable == true &&
+                (!('methodology' in data) || (data.methodology is string && data.methodology.size() <= 4000)) &&
+                (!('mainFindings' in data) || (data.mainFindings is list && data.mainFindings.size() <= 50 && (data.mainFindings.size() == 0 || data.mainFindings[0] is map))))
+             ) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidComparativeAnalysisSession(data, userId, projectId, comparisonId) {
+      return data.userId == userId &&
+             data.projectId == projectId &&
+             data.comparisonId == comparisonId &&
+             data.comparativeQuestion is string && data.comparativeQuestion.size() >= 1 && data.comparativeQuestion.size() <= 2000 &&
+             data.legalSubQuestion is string && data.legalSubQuestion.size() <= 2000 &&
+             data.islamicSubQuestion is string && data.islamicSubQuestion.size() <= 2000 &&
+             data.legalAnalysisId is string && data.legalAnalysisId.size() >= 1 && data.legalAnalysisId.size() <= 128 &&
+             data.islamicAnalysisId is string && data.islamicAnalysisId.size() >= 1 && data.islamicAnalysisId.size() <= 128 &&
+             data.legalSourceSummary is string && data.legalSourceSummary.size() <= 1000 &&
+             data.islamicSourceSummary is string && data.islamicSourceSummary.size() <= 1000 &&
+             data.terminologyMappings is list && data.terminologyMappings.size() <= 20 &&
+             (data.terminologyMappings.size() == 0 || data.terminologyMappings[0] is map) &&
+             data.pointsOfAgreement is list && data.pointsOfAgreement.size() <= 20 &&
+             (data.pointsOfAgreement.size() == 0 || data.pointsOfAgreement[0] is map) &&
+             data.pointsOfDifference is list && data.pointsOfDifference.size() <= 20 &&
+             (data.pointsOfDifference.size() == 0 || data.pointsOfDifference[0] is map) &&
+             data.comparativeSynthesis is string && data.comparativeSynthesis.size() <= 20000 &&
+             data.methodologicalWarnings is list && data.methodologicalWarnings.size() <= 25 &&
+             (data.methodologicalWarnings.size() == 0 || data.methodologicalWarnings[0] is string) &&
+             data.hasSufficientEvidence is bool &&
+             validOptString(data, 'researcherConclusion', 8000) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     function isValidSupervisorNote(data, userId, projectId) {
       return data.userId is string && data.userId == userId &&
              data.projectId is string && data.projectId == projectId &&
@@ -1288,6 +1346,93 @@ service cloud.firestore {
                            isValidIslamicAnalysisSession(incoming(), userId, projectId, analysisId);
 
           allow delete: if isOwner(userId) && isValidId(analysisId);
+        }
+
+        // 13. Previous Studies (Prompt 7 Part A — الباب 13)
+        match /previous_studies/{studyId} {
+          allow get: if isOwner(userId) && isValidId(studyId);
+          allow list: if isOwner(userId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(studyId) &&
+                           projectExists(userId, projectId) &&
+                           incoming().keys().hasAll([
+                             'studyId', 'userId', 'projectId', 'sourceId', 'author', 'title',
+                             'institution', 'year', 'researchTopic', 'researchQuestion',
+                             'sourcesUsed', 'fullTextAvailable', 'analysisStatus',
+                             'findingsAlignment', 'identifiedGaps', 'createdAt', 'updatedAt'
+                           ]) &&
+                           incoming().keys().hasOnly([
+                             'studyId', 'userId', 'projectId', 'sourceId', 'author', 'title',
+                             'institution', 'year', 'researchTopic', 'researchQuestion',
+                             'methodology', 'mainFindings', 'sourcesUsed', 'fullTextAvailable',
+                             'analysisStatus', 'findingsAlignment', 'identifiedGaps',
+                             'researcherNotes', 'createdAt', 'updatedAt'
+                           ]) &&
+                           isValidPreviousStudyRecord(incoming(), userId, projectId, studyId);
+
+          allow update: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(studyId) &&
+                           incoming().userId == existing().userId &&
+                           incoming().projectId == existing().projectId &&
+                           incoming().studyId == existing().studyId &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'sourceId', 'author', 'title', 'institution', 'year',
+                             'researchTopic', 'researchQuestion', 'methodology', 'mainFindings',
+                             'sourcesUsed', 'fullTextAvailable', 'analysisStatus',
+                             'findingsAlignment', 'identifiedGaps', 'researcherNotes', 'updatedAt'
+                           ]) &&
+                           isValidPreviousStudyRecord(incoming(), userId, projectId, studyId);
+
+          allow delete: if isOwner(userId) && isValidId(studyId);
+        }
+
+        // 14. Comparative Research Orchestration (Prompt 7 Part B — الباب 16)
+        match /comparative_analyses/{comparisonId} {
+          allow get: if isOwner(userId) && isValidId(comparisonId);
+          allow list: if isOwner(userId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(comparisonId) &&
+                           projectExists(userId, projectId) &&
+                           incoming().keys().hasAll([
+                             'comparisonId', 'userId', 'projectId', 'comparativeQuestion',
+                             'legalSubQuestion', 'islamicSubQuestion', 'legalAnalysisId',
+                             'islamicAnalysisId', 'legalSourceSummary', 'islamicSourceSummary',
+                             'terminologyMappings', 'pointsOfAgreement', 'pointsOfDifference',
+                             'comparativeSynthesis', 'methodologicalWarnings',
+                             'hasSufficientEvidence', 'createdAt', 'updatedAt'
+                           ]) &&
+                           incoming().keys().hasOnly([
+                             'comparisonId', 'userId', 'projectId', 'comparativeQuestion',
+                             'legalSubQuestion', 'islamicSubQuestion', 'legalAnalysisId',
+                             'islamicAnalysisId', 'legalSourceSummary', 'islamicSourceSummary',
+                             'terminologyMappings', 'pointsOfAgreement', 'pointsOfDifference',
+                             'comparativeSynthesis', 'methodologicalWarnings',
+                             'hasSufficientEvidence', 'researcherConclusion',
+                             'createdAt', 'updatedAt'
+                           ]) &&
+                           isValidComparativeAnalysisSession(incoming(), userId, projectId, comparisonId);
+
+          allow update: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(comparisonId) &&
+                           incoming().userId == existing().userId &&
+                           incoming().projectId == existing().projectId &&
+                           incoming().comparisonId == existing().comparisonId &&
+                           incoming().legalAnalysisId == existing().legalAnalysisId &&
+                           incoming().islamicAnalysisId == existing().islamicAnalysisId &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'researcherConclusion', 'updatedAt'
+                           ]) &&
+                           isValidComparativeAnalysisSession(incoming(), userId, projectId, comparisonId);
+
+          allow delete: if isOwner(userId) && isValidId(comparisonId);
         }
       }
     }

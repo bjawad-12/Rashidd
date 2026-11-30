@@ -31,6 +31,11 @@ import com.example.domain.model.CitationInspectionIssue
 import com.example.domain.model.CitationInspector
 import com.example.domain.model.CitationStyle
 import com.example.domain.model.ClarityLevel
+import com.example.domain.model.ComparativeAnalysisOutput
+import com.example.domain.model.ComparativeAnalysisSession
+import com.example.domain.model.ComparativeOrchestrationReadiness
+import com.example.domain.model.ComparativeResearchEngine
+import com.example.domain.model.DegreeLevel
 import com.example.domain.model.DiscoveryMethod
 import com.example.domain.model.DocumentSection
 import com.example.domain.model.DuplicateCheckResult
@@ -42,6 +47,7 @@ import com.example.domain.model.FieldOrigin
 import com.example.domain.model.FootnoteAnchorEngine
 import com.example.domain.model.FootnoteAnchorPosition
 import com.example.domain.model.FootnoteRecord
+import com.example.domain.model.GapAnalysisResult
 import com.example.domain.model.GuideConflictDetector
 import com.example.domain.model.GuideExtractionStatus
 import com.example.domain.model.GuideRuleCategory
@@ -61,6 +67,9 @@ import com.example.domain.model.OutlineLevel
 import com.example.domain.model.OutlineNode
 import com.example.domain.model.OutlineNodeStatus
 import com.example.domain.model.PassageSearchHit
+import com.example.domain.model.PreviousStudiesEngine
+import com.example.domain.model.PreviousStudyComparisonTable
+import com.example.domain.model.PreviousStudyRecord
 import com.example.domain.model.ProjectStatus
 import com.example.domain.model.ResearchPassageEngine
 import com.example.domain.model.ResearchProject
@@ -454,6 +463,65 @@ class WorkspaceViewModel(
 
     private val _isSearchingIslamic = MutableStateFlow(false)
     val isSearchingIslamic: StateFlow<Boolean> = _isSearchingIslamic.asStateFlow()
+
+    // --- Prompt 7 Part A: Previous Studies & Gated Research Gap Analysis (الباب 13) ---
+
+    val previousStudiesState: StateFlow<UiState<List<PreviousStudyRecord>>> =
+        repository.observePreviousStudies(currentUserId, projectId)
+            .asUiStateFlow(viewModelScope, TAG, "تعذّر تحميل سجل الدراسات السابقة.")
+
+    private val _previousStudyTableConclusion = MutableStateFlow("")
+    val previousStudyTableConclusion: StateFlow<String> = _previousStudyTableConclusion.asStateFlow()
+
+    val previousStudyComparisonTable: StateFlow<PreviousStudyComparisonTable> =
+        combine(previousStudiesState, _previousStudyTableConclusion) { studiesUi, conclusion ->
+            val studies = (studiesUi as? UiState.Success)?.data.orEmpty()
+            PreviousStudiesEngine.buildComparisonTable(studies, conclusion)
+        }.stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            PreviousStudiesEngine.buildComparisonTable(emptyList(), "")
+        )
+
+    private val _minGapAnalysisStudies =
+        MutableStateFlow(PreviousStudiesEngine.DEFAULT_MIN_FULLTEXT_STUDIES)
+    val minGapAnalysisStudies: StateFlow<Int> = _minGapAnalysisStudies.asStateFlow()
+
+    private val _gapAnalysisState =
+        MutableStateFlow<AiActionState<com.example.domain.model.GapAnalysisResult>>(AiActionState.Idle)
+    val gapAnalysisState: StateFlow<AiActionState<com.example.domain.model.GapAnalysisResult>> =
+        _gapAnalysisState.asStateFlow()
+
+    // --- Prompt 7 Part B: Comparative Research Orchestration (الباب 16) ---
+
+    val comparativeAnalysesState: StateFlow<UiState<List<ComparativeAnalysisSession>>> =
+        repository.observeComparativeAnalyses(currentUserId, projectId)
+            .asUiStateFlow(viewModelScope, TAG, "تعذّر تحميل جلسات البحث المقارن.")
+
+    private val _selectedLegalSessionForComparison = MutableStateFlow<LegalAnalysisSession?>(null)
+    val selectedLegalSessionForComparison: StateFlow<LegalAnalysisSession?> =
+        _selectedLegalSessionForComparison.asStateFlow()
+
+    private val _selectedIslamicSessionForComparison = MutableStateFlow<IslamicAnalysisSession?>(null)
+    val selectedIslamicSessionForComparison: StateFlow<IslamicAnalysisSession?> =
+        _selectedIslamicSessionForComparison.asStateFlow()
+
+    val comparativeReadiness: StateFlow<ComparativeOrchestrationReadiness> =
+        combine(
+            _selectedLegalSessionForComparison,
+            _selectedIslamicSessionForComparison
+        ) { legalSession, islamicSession ->
+            ComparativeResearchEngine.checkOrchestrationReadiness(legalSession, islamicSession)
+        }.stateIn(
+            viewModelScope,
+            SharingStarted.Eagerly,
+            ComparativeResearchEngine.checkOrchestrationReadiness(null, null)
+        )
+
+    private val _comparativeAnalysisState =
+        MutableStateFlow<AiActionState<ComparativeAnalysisOutput>>(AiActionState.Idle)
+    val comparativeAnalysisState: StateFlow<AiActionState<ComparativeAnalysisOutput>> =
+        _comparativeAnalysisState.asStateFlow()
 
     fun clearFeedback() {
         _message.value = null
@@ -2595,6 +2663,381 @@ class WorkspaceViewModel(
                     category = aiErr?.category
                 )
             }
+        }
+    }
+
+    // --- Prompt 7 Part A Actions: Previous Studies & Research Gap Analysis ---
+
+    fun saveOrUpdatePreviousStudy(record: PreviousStudyRecord) {
+        val sanitized = PreviousStudiesEngine.sanitizeStudyRecord(
+            record.copy(userId = currentUserId, projectId = projectId)
+        )
+        if (sanitized.title.isBlank()) {
+            _error.value = "يرجى إدخال عنوان الدراسة السابقة."
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val studyId = sanitized.resolvedStudyId()
+            if (studyId.isBlank()) {
+                repository.savePreviousStudy(currentUserId, projectId, sanitized)
+                    .onSuccess {
+                        _message.value = if (!sanitized.fullTextAvailable) {
+                            "تم حفظ الدراسة السابقة بحالة بيانات وصفية فقط (METADATA_ONLY)."
+                        } else {
+                            "تمت إضافة الدراسة السابقة إلى السجل."
+                        }
+                    }
+                    .onFailure { err ->
+                        _error.value = err.localizedMessage ?: "تعذّر حفظ الدراسة السابقة."
+                    }
+            } else {
+                repository.updatePreviousStudy(currentUserId, projectId, sanitized)
+                    .onSuccess {
+                        _message.value = "تم تحديث سجل الدراسة السابقة."
+                    }
+                    .onFailure { err ->
+                        _error.value = err.localizedMessage ?: "تعذّر تحديث الدراسة السابقة."
+                    }
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun deletePreviousStudy(studyId: String) {
+        if (studyId.isBlank()) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.deletePreviousStudy(currentUserId, projectId, studyId)
+                .onSuccess { _message.value = "تم حذف الدراسة السابقة." }
+                .onFailure { err -> _error.value = err.localizedMessage ?: "تعذّر حذف الدراسة السابقة." }
+            _isBusy.value = false
+        }
+    }
+
+    fun updatePreviousStudyComparisonConclusion(conclusion: String) {
+        _previousStudyTableConclusion.value = conclusion
+    }
+
+    fun setMinGapAnalysisStudies(minStudies: Int) {
+        _minGapAnalysisStudies.value = minStudies.coerceIn(1, 10)
+    }
+
+    fun requestResearchGapAnalysis(
+        project: ResearchProject,
+        query: String,
+        overrideStudies: List<PreviousStudyRecord>? = null,
+        overridePassages: List<SourcePassage>? = null
+    ) {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isEmpty()) {
+            _gapAnalysisState.value = AiActionState.Error("يرجى كتابة موضوع البحث أو الكلمات المفتاحية قبل طلب تحليل الفجوة.")
+            return
+        }
+
+        val studies = overrideStudies
+            ?: (previousStudiesState.value as? UiState.Success)?.data.orEmpty()
+        val threshold = _minGapAnalysisStudies.value
+        val eligibility = PreviousStudiesEngine.checkGapAnalysisEligibility(studies, threshold)
+        if (!eligibility.eligible) {
+            _gapAnalysisState.value = AiActionState.Error(
+                eligibility.reasonAr ?: "عدد الدراسات المحللة بالكامل غير كافٍ لتحليل الفجوة."
+            )
+            return
+        }
+
+        val allPassages = overridePassages
+            ?: (projectPassagesState.value as? UiState.Success)?.data.orEmpty()
+        val scopedPassages = PreviousStudiesEngine.filterPassagesForGapAnalysis(
+            analyzedStudies = eligibility.analyzedStudies,
+            allPassages = allPassages
+        )
+        if (scopedPassages.isEmpty()) {
+            _gapAnalysisState.value = AiActionState.Error(
+                "لا توجد مقاطع نصية مفهرسة للدراسات ذات النص الكامل؛ يرجى فهرسة نصوصها أولاً."
+            )
+            return
+        }
+
+        viewModelScope.launch {
+            _gapAnalysisState.value = AiActionState.Loading
+            aiService.analyzeResearchGaps(
+                project = project,
+                query = cleanQuery,
+                analyzedStudies = eligibility.analyzedStudies,
+                analyzedPassages = scopedPassages,
+                minRequiredStudies = threshold
+            ).onSuccess { result ->
+                _gapAnalysisState.value = AiActionState.Success(result)
+            }.onFailure { err ->
+                val aiErr = err as? RasheedAiException
+                _gapAnalysisState.value = AiActionState.Error(
+                    message = aiErr?.userMessage
+                        ?: err.localizedMessage
+                        ?: "تعذّر تحليل الفجوة البحثية عبر Gemini.",
+                    category = aiErr?.category
+                )
+            }
+        }
+    }
+
+    // --- Prompt 7 Part B Actions: Comparative Research Orchestration (الباب 16) ---
+
+    fun bindLegalAnalysisForComparison(session: LegalAnalysisSession?) {
+        _selectedLegalSessionForComparison.value = session
+        _comparativeAnalysisState.value = AiActionState.Idle
+    }
+
+    fun bindIslamicAnalysisForComparison(session: IslamicAnalysisSession?) {
+        _selectedIslamicSessionForComparison.value = session
+        _comparativeAnalysisState.value = AiActionState.Idle
+    }
+
+    fun runLegalSubAnalysisForComparison(
+        project: ResearchProject,
+        legalSubQuestion: String,
+        overridePassages: List<SourcePassage>? = null,
+        overrideSources: List<SourceRecord>? = null
+    ) {
+        val cleanSubQ = legalSubQuestion.trim()
+        if (cleanSubQ.isEmpty()) {
+            _legalAnalysisState.value = AiActionState.Error("يرجى كتابة الشق القانوني التونسي قبل التحليل.")
+            return
+        }
+        val basePassages = overridePassages
+            ?: (projectPassagesState.value as? UiState.Success)?.data.orEmpty()
+        val sourcesList = overrideSources
+            ?: (sourceRecordsState.value as? UiState.Success)?.data.orEmpty()
+        val sourcesById = sourcesList.associateBy { it.resolvedSourceId() }
+
+        val rawHits = ResearchPassageEngine.searchByKeywords(
+            query = cleanSubQ,
+            passages = basePassages,
+            limit = 60
+        )
+        val prioritizedHits = TunisianLegalEngine.filterAndPrioritizeLegalHits(
+            hits = rawHits,
+            sourcesById = sourcesById,
+            classFilter = _legalSourceClassFilter.value,
+            temporalFilter = _legalTemporalStatusFilter.value
+        )
+        val researcherNotes = TunisianLegalEngine.buildResearcherReasoningClaims(sourcesList, cleanSubQ)
+
+        viewModelScope.launch {
+            _legalAnalysisState.value = AiActionState.Loading
+            aiService.analyzeTunisianLegalQuestion(
+                project = project,
+                legalQuestion = cleanSubQ,
+                legalHits = prioritizedHits,
+                researcherNotes = researcherNotes
+            ).onSuccess { result ->
+                val pendingSession = LegalAnalysisSession(
+                    userId = currentUserId,
+                    projectId = projectId,
+                    legalQuestion = cleanSubQ,
+                    sourceClassFilter = _legalSourceClassFilter.value?.name,
+                    temporalStatusFilter = _legalTemporalStatusFilter.value?.name,
+                    appliedSources = result.appliedSources,
+                    analysisNarrative = result.analysisNarrative,
+                    claims = result.claims,
+                    uncertainties = result.uncertainties,
+                    missingEvidence = result.missingEvidence,
+                    acceptedPassageIds = prioritizedHits.map { it.hit.passage.resolvedPassageId() }.distinct(),
+                    rejectedPassageIds = emptyList(),
+                    hasSufficientEvidence = result.hasSufficientEvidence
+                )
+                val saveRes = repository.saveLegalAnalysis(currentUserId, projectId, pendingSession)
+                val savedId = saveRes.getOrNull() ?: "leg_cmp_${System.currentTimeMillis()}"
+                val boundSession = pendingSession.copy(id = savedId, analysisId = savedId)
+                _selectedLegalSessionForComparison.value = boundSession
+                _legalAnalysisState.value = AiActionState.Success(
+                    data = result,
+                    logId = saveRes.getOrNull(),
+                    logWarning = saveRes.exceptionOrNull()?.localizedMessage
+                )
+            }.onFailure { err ->
+                val aiErr = err as? RasheedAiException
+                _legalAnalysisState.value = AiActionState.Error(
+                    message = aiErr?.userMessage
+                        ?: err.localizedMessage
+                        ?: "تعذّر تحليل الشق القانوني التونسي.",
+                    category = aiErr?.category
+                )
+            }
+        }
+    }
+
+    fun runIslamicSubAnalysisForComparison(
+        project: ResearchProject,
+        islamicSubQuestion: String,
+        overridePassages: List<SourcePassage>? = null,
+        overrideSources: List<SourceRecord>? = null
+    ) {
+        val cleanSubQ = islamicSubQuestion.trim()
+        if (cleanSubQ.isEmpty()) {
+            _islamicAnalysisState.value = AiActionState.Error("يرجى كتابة الشق الشرعي الإسلامي قبل التحليل.")
+            return
+        }
+        val basePassages = overridePassages
+            ?: (projectPassagesState.value as? UiState.Success)?.data.orEmpty()
+        val sourcesList = overrideSources
+            ?: (sourceRecordsState.value as? UiState.Success)?.data.orEmpty()
+        val sourcesById = sourcesList.associateBy { it.resolvedSourceId() }
+
+        val rawHits = ResearchPassageEngine.searchByKeywords(
+            query = cleanSubQ,
+            passages = basePassages,
+            limit = 60
+        )
+        val islamicHits = IslamicResearchEngine.filterAndInspectIslamicHits(
+            hits = rawHits,
+            sourcesById = sourcesById,
+            madhhabFilters = _selectedMadhhabFilters.value,
+            workGenreFilter = _selectedWorkGenreFilter.value,
+            visibleLabels = _visibleIslamicLabels.value
+        )
+        val researcherNotes = IslamicResearchEngine.buildResearcherNoteClaims(sourcesList, cleanSubQ)
+
+        viewModelScope.launch {
+            _islamicAnalysisState.value = AiActionState.Loading
+            aiService.analyzeIslamicResearchQuestion(
+                project = project,
+                researchQuestion = cleanSubQ,
+                islamicHits = islamicHits,
+                researcherNotes = researcherNotes
+            ).onSuccess { result ->
+                val hiddenLabels = (IslamicPassageLabel.entries.toSet() - _visibleIslamicLabels.value).map { it.name }
+                val pendingSession = IslamicAnalysisSession(
+                    userId = currentUserId,
+                    projectId = projectId,
+                    researchQuestion = cleanSubQ,
+                    madhhabFilters = _selectedMadhhabFilters.value.map { it.name },
+                    workGenreFilter = _selectedWorkGenreFilter.value?.name,
+                    hiddenLabels = hiddenLabels,
+                    appliedSources = result.appliedSources,
+                    madhhabPositions = result.madhhabPositions,
+                    disagreements = result.disagreements,
+                    analysisNarrative = result.analysisNarrative,
+                    claims = result.claims,
+                    uncertainties = result.uncertainties,
+                    missingEvidence = result.missingEvidence,
+                    acceptedPassageIds = islamicHits.map { it.hit.passage.resolvedPassageId() }.distinct(),
+                    rejectedPassageIds = emptyList(),
+                    hasSufficientEvidence = result.hasSufficientEvidence
+                )
+                val saveRes = repository.saveIslamicAnalysis(currentUserId, projectId, pendingSession)
+                val savedId = saveRes.getOrNull() ?: "isl_cmp_${System.currentTimeMillis()}"
+                val boundSession = pendingSession.copy(id = savedId, analysisId = savedId)
+                _selectedIslamicSessionForComparison.value = boundSession
+                _islamicAnalysisState.value = AiActionState.Success(
+                    data = result,
+                    logId = saveRes.getOrNull(),
+                    logWarning = saveRes.exceptionOrNull()?.localizedMessage
+                )
+            }.onFailure { err ->
+                val aiErr = err as? RasheedAiException
+                _islamicAnalysisState.value = AiActionState.Error(
+                    message = aiErr?.userMessage
+                        ?: err.localizedMessage
+                        ?: "تعذّر تحليل الشق الشرعي الإسلامي.",
+                    category = aiErr?.category
+                )
+            }
+        }
+    }
+
+    fun runComparativeAnalysis(
+        project: ResearchProject,
+        comparativeQuestion: String
+    ) {
+        val cleanQuestion = comparativeQuestion.trim()
+        if (cleanQuestion.isEmpty()) {
+            _comparativeAnalysisState.value = AiActionState.Error("يرجى كتابة المسألة المقارنة الجامعة أولاً.")
+            return
+        }
+
+        val legalSession = _selectedLegalSessionForComparison.value
+        val islamicSession = _selectedIslamicSessionForComparison.value
+        val readiness = ComparativeResearchEngine.checkOrchestrationReadiness(
+            legalSession = legalSession,
+            islamicSession = islamicSession
+        )
+        if (!readiness.ready || legalSession == null || islamicSession == null) {
+            _comparativeAnalysisState.value = AiActionState.Error(
+                readiness.reasonAr ?: ComparativeResearchEngine.BOTH_SIDES_REQUIRED_MESSAGE
+            )
+            return
+        }
+
+        viewModelScope.launch {
+            _comparativeAnalysisState.value = AiActionState.Loading
+            aiService.analyzeComparativeQuestion(
+                project = project,
+                comparativeQuestion = cleanQuestion,
+                legalSession = legalSession,
+                islamicSession = islamicSession
+            ).onSuccess { output ->
+                val session = ComparativeAnalysisSession(
+                    userId = currentUserId,
+                    projectId = projectId,
+                    comparativeQuestion = cleanQuestion,
+                    legalSubQuestion = legalSession.legalQuestion,
+                    islamicSubQuestion = islamicSession.researchQuestion,
+                    legalAnalysisId = output.legalAnalysisId,
+                    islamicAnalysisId = output.islamicAnalysisId,
+                    legalSourceSummary = output.legalSourceSummary,
+                    islamicSourceSummary = output.islamicSourceSummary,
+                    terminologyMappings = output.terminologyMappings,
+                    pointsOfAgreement = output.pointsOfAgreement,
+                    pointsOfDifference = output.pointsOfDifference,
+                    comparativeSynthesis = output.comparativeSynthesis,
+                    methodologicalWarnings = output.methodologicalWarnings,
+                    hasSufficientEvidence = output.hasSufficientEvidence
+                )
+                val saveRes = repository.saveComparativeAnalysis(currentUserId, projectId, session)
+                val savedId = saveRes.getOrNull()
+                val saveWarning = saveRes.exceptionOrNull()?.let { err ->
+                    "تم عرض التركيب المقارن، لكن تعذّر حفظ الجلسة (${err.localizedMessage ?: "خطأ في الحفظ"})."
+                }
+                if (saveWarning != null) {
+                    _error.value = saveWarning
+                }
+                _comparativeAnalysisState.value = AiActionState.Success(
+                    data = output,
+                    logId = savedId,
+                    logWarning = saveWarning
+                )
+            }.onFailure { err ->
+                val aiErr = err as? RasheedAiException
+                _comparativeAnalysisState.value = AiActionState.Error(
+                    message = aiErr?.userMessage
+                        ?: err.localizedMessage
+                        ?: "تعذّر إجراء التركيب المقارن عبر Gemini.",
+                    category = aiErr?.category
+                )
+            }
+        }
+    }
+
+    fun updateComparativeResearcherConclusion(comparisonId: String, conclusion: String) {
+        if (comparisonId.isBlank()) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.updateComparativeConclusion(currentUserId, projectId, comparisonId, conclusion)
+                .onSuccess { _message.value = "تم حفظ الخلاصة المقارنة المعتمدة من الباحث." }
+                .onFailure { err -> _error.value = err.localizedMessage ?: "تعذّر حفظ الخلاصة المقارنة." }
+            _isBusy.value = false
+        }
+    }
+
+    fun deleteComparativeAnalysis(comparisonId: String) {
+        if (comparisonId.isBlank()) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.deleteComparativeAnalysis(currentUserId, projectId, comparisonId)
+                .onSuccess { _message.value = "تم حذف جلسة البحث المقارن." }
+                .onFailure { err -> _error.value = err.localizedMessage ?: "تعذّر حذف جلسة البحث المقارن." }
+            _isBusy.value = false
         }
     }
 
