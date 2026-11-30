@@ -5,12 +5,22 @@ import com.example.domain.model.AiAssistanceMode
 import com.example.domain.model.DisciplineCategory
 import com.example.domain.model.ExtractedGuidePage
 import com.example.domain.model.ExtractedRuleCategory
+import com.example.domain.model.LegalAppliedSource
+import com.example.domain.model.LegalClaim
+import com.example.domain.model.LegalMissingEvidence
+import com.example.domain.model.LegalRetrievedHit
+import com.example.domain.model.LegalSourceClass
+import com.example.domain.model.LegalStatementKind
+import com.example.domain.model.LegalTemporalStatus
+import com.example.domain.model.LegalUncertainty
+import com.example.domain.model.LegalVerificationLevel
 import com.example.domain.model.ResearchProject
 import com.example.domain.model.RetrievalClaim
 import com.example.domain.model.RetrievalQuotation
 import com.example.domain.model.RuleConfidence
 import com.example.domain.model.SourceCategory
 import com.example.domain.model.SourcePassage
+import com.example.domain.model.TunisianLegalEngine
 import com.google.firebase.Firebase
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Schema
@@ -91,6 +101,17 @@ data class RagAnalysisResult(
     val verificationNotice: String = ""
 )
 
+data class LegalAnalysisResult(
+    val legalQuestion: String,
+    val appliedSources: List<LegalAppliedSource> = emptyList(),
+    val analysisNarrative: String,
+    val claims: List<LegalClaim> = emptyList(),
+    val uncertainties: List<LegalUncertainty> = emptyList(),
+    val missingEvidence: List<LegalMissingEvidence> = emptyList(),
+    val hasSufficientEvidence: Boolean = false,
+    val temporalDisclaimer: String = ""
+)
+
 interface RasheedAiService {
     suspend fun reviewProblematic(project: ResearchProject): Result<ProblematicReviewResult>
     suspend fun reviewParagraph(
@@ -129,6 +150,13 @@ interface RasheedAiService {
         evidencePassages: List<SourcePassage>
     ): Result<RagAnalysisResult> = Result.failure(UnsupportedOperationException("RAG analysis is not configured."))
 
+    suspend fun analyzeTunisianLegalQuestion(
+        project: ResearchProject,
+        legalQuestion: String,
+        legalHits: List<LegalRetrievedHit>,
+        researcherNotes: List<LegalClaim> = emptyList()
+    ): Result<LegalAnalysisResult> = Result.failure(UnsupportedOperationException("Tunisian legal analysis is not configured."))
+
     suspend fun generateTextEmbedding(
         text: String,
         modelName: String = FirebaseRasheedAiService.EMBEDDING_MODEL_NAME
@@ -144,6 +172,7 @@ class FirebaseRasheedAiService internal constructor(
     private val sourceMetadataInvoker: (suspend (String) -> String?)? = null,
     private val ragInvoker: (suspend (String) -> String?)? = null,
     private val embeddingInvoker: (suspend (String, String) -> List<Double>?)? = null,
+    private val legalAnalysisInvoker: (suspend (String) -> String?)? = null,
     private val requestTimeoutMs: Long = REQUEST_TIMEOUT_MS,
     private val retryBackoffMs: List<Long> = RETRY_BACKOFF_MS,
     private val delayFn: suspend (Long) -> Unit = { delay(it) }
@@ -158,6 +187,7 @@ class FirebaseRasheedAiService internal constructor(
         sourceMetadataInvoker = null,
         ragInvoker = null,
         embeddingInvoker = null,
+        legalAnalysisInvoker = null,
         requestTimeoutMs = REQUEST_TIMEOUT_MS,
         retryBackoffMs = RETRY_BACKOFF_MS,
         delayFn = { delay(it) }
@@ -385,6 +415,85 @@ class FirebaseRasheedAiService internal constructor(
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = ragEvidenceSchema
+                temperature = 0.1f
+            },
+            systemInstruction = content {
+                text(RASHEED_SYSTEM_INSTRUCTION)
+            }
+        )
+    }
+
+    private val tunisianLegalSchema = Schema.obj(
+        properties = mapOf(
+            "hasSufficientEvidence" to Schema.boolean(description = "هل تكفي النصوص القانونية أو القضائية المرفقة للإجابة الموثقة؟"),
+            "legalQuestion" to Schema.string(description = "السؤال القانوني محل التحليل"),
+            "appliedSources" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "passageId" to Schema.string(description = "معرّف المقطع PASSAGE_ID كما ورد"),
+                        "sourceClass" to Schema.enumeration(
+                            values = LegalSourceClass.entries.map { it.name },
+                            description = "تصنيف المصدر القانوني"
+                        ),
+                        "relevance" to Schema.string(description = "وجه الصلة بالسؤال القانوني")
+                    )
+                ),
+                description = "المصادر المعتمدة مرتبة وفق هرمية الأولوية القانونية"
+            ),
+            "analysisNarrative" to Schema.string(
+                description = "التحليل القانوني التونسي الرصين أو عبارة: لم أعثر على دليل كافٍ في المصادر المتاحة."
+            ),
+            "claims" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "claimText" to Schema.string(description = "التقرير أو النتيجة القانونية المحددة"),
+                        "statementKind" to Schema.enumeration(
+                            values = LegalStatementKind.entries.map { it.name },
+                            description = "طبيعة التقرير: LEGAL_TEXT أو JUDICIAL_INTERPRETATION أو DOCTRINAL_OPINION أو RESEARCHER_REASONING أو AI_ANALYSIS"
+                        ),
+                        "passageIds" to Schema.array(
+                            items = Schema.string(),
+                            description = "معرّفات المقاطع الداعمة"
+                        ),
+                        "conflictingPassageIds" to Schema.array(
+                            items = Schema.string(),
+                            description = "معرّفات المقاطع المتعارضة إن وجدت"
+                        ),
+                        "confidence" to Schema.enumeration(
+                            values = RuleConfidence.entries.map { it.name },
+                            description = "درجة الثقة: HIGH أو MEDIUM أو LOW"
+                        )
+                    )
+                ),
+                description = "النتائج القانونية المصنفة والمربوطة بمعرفات المقاطع"
+            ),
+            "uncertainties" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "issue" to Schema.string(description = "موضع عدم اليقين أو التحفظ الزمني أو التعارض"),
+                        "reason" to Schema.string(description = "سبب عدم اليقين")
+                    )
+                ),
+                description = "نقاط الغموض أو التعارض أو عدم التحقق الزمني"
+            ),
+            "missingEvidence" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "issue" to Schema.string(description = "النقطة الناقصة في الملف"),
+                        "suggestion" to Schema.string(description = "المصدر أو الفصل التشريعي المقترح إضافته من الباحث")
+                    )
+                ),
+                description = "الأدلة الناقصة التي يُنصح الباحث بالتحقق منها"
+            )
+        )
+    )
+
+    private val legalAnalysisModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = MODEL_NAME,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = tunisianLegalSchema
                 temperature = 0.1f
             },
             systemInstruction = content {
@@ -893,6 +1002,315 @@ class FirebaseRasheedAiService internal constructor(
             hasSufficientEvidence = sufficient,
             verificationNotice = json.optString("verificationNotice").trim()
                 .ifBlank { "تم حصر التحليل في المقاطع المعتمدة من الباحث فقط؛ القرار النهائي للإدراج بيد الباحث." }
+        )
+    }
+
+    override suspend fun analyzeTunisianLegalQuestion(
+        project: ResearchProject,
+        legalQuestion: String,
+        legalHits: List<LegalRetrievedHit>,
+        researcherNotes: List<LegalClaim>
+    ): Result<LegalAnalysisResult> {
+        val cleanQuestion = legalQuestion.trim()
+        if (cleanQuestion.isEmpty()) {
+            return Result.failure(
+                RasheedAiException(
+                    category = AiErrorCategory.OTHER,
+                    userMessage = "يرجى كتابة السؤال القانوني قبل طلب التحليل."
+                )
+            )
+        }
+        if (legalHits.isEmpty()) {
+            return Result.success(
+                LegalAnalysisResult(
+                    legalQuestion = cleanQuestion,
+                    appliedSources = emptyList(),
+                    analysisNarrative = INSUFFICIENT_EVIDENCE_MESSAGE,
+                    claims = researcherNotes,
+                    uncertainties = listOf(
+                        LegalUncertainty(
+                            issue = "عدم توفر مقاطع قانونية مصنفة",
+                            reason = "لم يتم العثور على مقاطع في مصادر ذات تصنيف قانوني مؤهل (legalSourceClass) تطابق السؤال أو الفلاتر."
+                        )
+                    ),
+                    missingEvidence = listOf(
+                        LegalMissingEvidence(
+                            issue = "غياب النصوص التشريعية أو القضائية المفهرسة",
+                            suggestion = "صنّف المصادر القانونية في مكتبة المصادر وفهرسها ثم أعد البحث."
+                        )
+                    ),
+                    hasSufficientEvidence = false,
+                    temporalDisclaimer = "لا توجد مصادر قانونية مرفقة لإجراء التحليل الزمني أو الموضوعي."
+                )
+            )
+        }
+
+        val prioritizedHits = legalHits.sortedWith(
+            compareBy<LegalRetrievedHit>(
+                { it.priorityTier },
+                { it.priorityRank },
+                { -it.hit.score }
+            )
+        )
+        val contextBlocks = prioritizedHits.joinToString("\n\n") { lh ->
+            val p = lh.hit.passage
+            val pid = p.resolvedPassageId()
+            val temporalLine = "${lh.temporalStatus.name} (مؤكد=${lh.temporalConfirmed})"
+            val articleLine = lh.provisionExtract?.articleNumber?.let { " | الفصل/المادة: $it" }.orEmpty()
+            val judicialLine = lh.judicialExtract?.let { j ->
+                listOfNotNull(
+                    j.court?.let { "المحكمة: $it" },
+                    j.caseNumber?.let { "العدد: $it" },
+                    j.decisionDate?.let { "التاريخ: $it" }
+                ).joinToString("، ").takeIf { it.isNotBlank() }?.let { " | $it" }.orEmpty()
+            }.orEmpty()
+            """
+            [PASSAGE_ID: $pid | المرتبة: ${lh.priorityTier} (${lh.legalSourceClass.name}) | الحالة الزمنية: $temporalLine | المصدر: ${lh.source.title} | ص ${p.pageNumber}$articleLine$judicialLine]
+            ${p.text.trim()}
+            """.trimIndent()
+        }
+
+        val notesBlock = if (researcherNotes.isNotEmpty()) {
+            "\nملاحظات الباحث المسجلة (اجتهاد الباحث الشخصي فقط):\n" +
+                researcherNotes.joinToString("\n") { "- ${it.claimText}" }
+        } else {
+            ""
+        }
+
+        val prompt = """
+            التحليل القانوني التونسي الموثق (${project.title}):
+            السؤال القانوني:
+            $cleanQuestion
+
+            المقاطع القانونية المسترجعة مرتبة وجوباً وفق هرمية الأولوية (المرتبة 1 التشريع ثم الرائد الرسمي ثم فقه القضاء ثم الفقه ثم المحاضرات):
+            $contextBlocks
+            $notesBlock
+
+            التعليمات الملزمة:
+            1. التزم بترتيب الأولوية: لا تقدّم الفقه أو التعليق أو القرار القضائي على النص التشريعي الرسمي، ولا تصف أي موقع أو مصدر بأنه رسمي دون تأكيد صريح في بيانات المصدر.
+            2. التزم بالتحقق الزمني: أي مصدر حالته الزمنية UNKNOWN أو غير مؤكدة (مؤكد=false) يُمنع منعاً باتاً الجزم بنفاذه؛ أدرج تحفظاً بشأنه في uncertainties.
+            3. التزم بالتمييز المنهجي الصارم في statementKind:
+               - النصوص التشريعية الرسمية -> LEGAL_TEXT
+               - القرارات القضائية -> JUDICIAL_INTERPRETATION (يُمنع منعاً باتاً وسمها بـ LEGAL_TEXT)
+               - الشروح الفقهية والدراسات والمحاضرات -> DOCTRINAL_OPINION (يُمنع وسمها بـ LEGAL_TEXT)
+               - ملاحظات الباحث -> RESEARCHER_REASONING
+               - الاستنتاج التحليلي الجامع -> AI_ANALYSIS
+            4. يُمنع منعاً باتاً اختلاق رقم فصل أو رقم قضية أو تاريخ أو محكمة أو منطوق حكم غير وارد صراحة في المقاطع أعلاه.
+            5. عند وجود تعارض بين مصدرين، أبقِ الموقفين المتعارضين في claims واملأ conflictingPassageIds دون حسم آلي.
+            6. إذا كانت الأدلة غير كافية، اجعل hasSufficientEvidence=false واضبط analysisNarrative إلى: "$INSUFFICIENT_EVIDENCE_MESSAGE".
+        """.trimIndent()
+
+        return executeWithResilience(tag = "Tunisian legal analysis") {
+            val rawJson = if (legalAnalysisInvoker != null) {
+                legalAnalysisInvoker.invoke(prompt)
+            } else {
+                legalAnalysisModel.generateContent(prompt).text
+            } ?: throw IllegalStateException("أعاد النموذج استجابة فارغة.")
+
+            parseAndVerifyLegalAnalysisResult(
+                rawJson = rawJson,
+                legalQuestion = cleanQuestion,
+                legalHits = prioritizedHits,
+                researcherNotes = researcherNotes
+            )
+        }
+    }
+
+    internal fun parseAndVerifyLegalAnalysisResult(
+        rawJson: String,
+        legalQuestion: String,
+        legalHits: List<LegalRetrievedHit>,
+        researcherNotes: List<LegalClaim> = emptyList()
+    ): LegalAnalysisResult {
+        val hitByPassageId = legalHits.associateBy { it.hit.passage.resolvedPassageId() }
+        val autoConflicts = TunisianLegalEngine.detectConflictingPassages(legalHits)
+        val json = JSONObject(rawJson)
+        val hasEvidenceFlag = json.optBoolean("hasSufficientEvidence", false)
+
+        val appliedArr = json.optJSONArray("appliedSources")
+        val parsedApplied = buildList {
+            if (appliedArr != null) {
+                for (i in 0 until appliedArr.length()) {
+                    val obj = appliedArr.optJSONObject(i) ?: continue
+                    val pid = obj.optString("passageId").trim()
+                    val matched = hitByPassageId[pid] ?: continue
+                    add(
+                        LegalAppliedSource(
+                            passageId = pid,
+                            sourceId = matched.source.resolvedSourceId(),
+                            documentTitle = matched.source.title,
+                            pageNumber = matched.hit.passage.pageNumber,
+                            sourceClass = matched.legalSourceClass.name,
+                            temporalStatus = matched.temporalStatus.name,
+                            relevance = obj.optString("relevance").trim().take(400)
+                        )
+                    )
+                }
+            }
+        }.ifEmpty {
+            legalHits.map { lh ->
+                LegalAppliedSource(
+                    passageId = lh.hit.passage.resolvedPassageId(),
+                    sourceId = lh.source.resolvedSourceId(),
+                    documentTitle = lh.source.title,
+                    pageNumber = lh.hit.passage.pageNumber,
+                    sourceClass = lh.legalSourceClass.name,
+                    temporalStatus = lh.temporalStatus.name,
+                    relevance = "مقطع مسترجع ضمن التصنيف ${lh.legalSourceClass.labelAr}"
+                )
+            }
+        }.sortedWith(
+            compareBy<LegalAppliedSource> {
+                LegalSourceClass.fromRaw(it.sourceClass)?.priorityTier ?: Int.MAX_VALUE
+            }.thenBy {
+                LegalSourceClass.fromRaw(it.sourceClass)?.priorityRank ?: Int.MAX_VALUE
+            }
+        )
+
+        val claimsArr = json.optJSONArray("claims")
+        val verifiedClaims = buildList {
+            if (claimsArr != null) {
+                for (i in 0 until claimsArr.length()) {
+                    val obj = claimsArr.optJSONObject(i) ?: continue
+                    val claimText = obj.optString("claimText").trim()
+                    if (claimText.isBlank()) continue
+
+                    val rawPids = obj.optJSONArray("passageIds")
+                    val validSupporting = buildList {
+                        if (rawPids != null) {
+                            for (j in 0 until rawPids.length()) {
+                                val pid = rawPids.optString(j).trim()
+                                if (pid in hitByPassageId) add(pid)
+                            }
+                        }
+                    }.distinct()
+                    if (validSupporting.isEmpty()) continue
+
+                    val supportingHits = validSupporting.mapNotNull { hitByPassageId[it] }
+                    val requestedKind = obj.optString("statementKind").trim()
+                        .takeIf { it.isNotEmpty() }
+                        ?.let { LegalStatementKind.fromRaw(it) }
+                    val enforcedKind = TunisianLegalEngine.enforceStatementKind(requestedKind, supportingHits)
+
+                    val rawConflicts = obj.optJSONArray("conflictingPassageIds")
+                    val modelConflictIds = buildSet {
+                        if (rawConflicts != null) {
+                            for (j in 0 until rawConflicts.length()) {
+                                val pid = rawConflicts.optString(j).trim()
+                                if (pid in hitByPassageId && pid !in validSupporting) add(pid)
+                            }
+                        }
+                        for (supId in validSupporting) {
+                            autoConflicts[supId].orEmpty().forEach { conflictId ->
+                                if (conflictId !in validSupporting) add(conflictId)
+                            }
+                        }
+                    }.toList()
+
+                    val conf = RuleConfidence.fromWireValue(obj.optString("confidence"))
+                    val anyUnknownOrUnconfirmed = supportingHits.any {
+                        it.temporalStatus == LegalTemporalStatus.UNKNOWN || !it.temporalConfirmed
+                    }
+                    val verifLevel = when {
+                        modelConflictIds.isNotEmpty() -> LegalVerificationLevel.PARTIALLY_VERIFIED
+                        anyUnknownOrUnconfirmed -> LegalVerificationLevel.PARTIALLY_VERIFIED
+                        conf == RuleConfidence.HIGH -> LegalVerificationLevel.VERIFIED
+                        conf == RuleConfidence.MEDIUM -> LegalVerificationLevel.PARTIALLY_VERIFIED
+                        else -> LegalVerificationLevel.UNVERIFIED
+                    }
+
+                    add(
+                        LegalClaim(
+                            claimText = claimText.take(1200),
+                            statementKind = enforcedKind.name,
+                            passageIds = validSupporting,
+                            supportingPassageIds = validSupporting,
+                            conflictingPassageIds = modelConflictIds,
+                            confidence = conf.name,
+                            verificationStatus = verifLevel.name
+                        )
+                    )
+                }
+            }
+            addAll(researcherNotes.map { note ->
+                note.copy(statementKind = LegalStatementKind.RESEARCHER_REASONING.name)
+            })
+        }
+
+        val uncertainties = buildList {
+            val uncArr = json.optJSONArray("uncertainties")
+            if (uncArr != null) {
+                for (i in 0 until uncArr.length()) {
+                    val obj = uncArr.optJSONObject(i) ?: continue
+                    val issue = obj.optString("issue").trim()
+                    val reason = obj.optString("reason").trim()
+                    if (issue.isNotBlank() || reason.isNotBlank()) {
+                        add(LegalUncertainty(issue = issue.take(400), reason = reason.take(800)))
+                    }
+                }
+            }
+            // Enforce temporal verification warnings when applied sources have UNKNOWN or unconfirmed status
+            legalHits.distinctBy { it.source.resolvedSourceId() }.forEach { lh ->
+                if (lh.temporalStatus == LegalTemporalStatus.UNKNOWN || !lh.temporalConfirmed) {
+                    add(
+                        LegalUncertainty(
+                            issue = "تحفظ زمني: ${lh.source.title}",
+                            reason = lh.temporalWarning
+                                ?: "الحالة الزمنية غير مؤكدة — لا يُجزم بنفاذ النص التشريعي أو سريانه."
+                        )
+                    )
+                }
+            }
+            if (autoConflicts.isNotEmpty()) {
+                add(
+                    LegalUncertainty(
+                        issue = "تعارض بين مقاطع المصادر المسترجعة",
+                        reason = "تم رصد اتجاهين متعارضين بين بعض المقاطع؛ احتُفظ بالرأيين في سجل الادعاءات دون حسم آلي."
+                    )
+                )
+            }
+        }.distinctBy { "${it.issue}|${it.reason}" }
+
+        val missingArr = json.optJSONArray("missingEvidence")
+        val missingList = buildList {
+            if (missingArr != null) {
+                for (i in 0 until missingArr.length()) {
+                    val obj = missingArr.optJSONObject(i) ?: continue
+                    val issue = obj.optString("issue").trim()
+                    val suggestion = obj.optString("suggestion").trim()
+                    if (issue.isNotBlank() || suggestion.isNotBlank()) {
+                        add(LegalMissingEvidence(issue = issue.take(400), suggestion = suggestion.take(800)))
+                    }
+                }
+            }
+        }
+
+        val groundedClaimsCount = verifiedClaims.count { it.supportingPassageIds.isNotEmpty() }
+        val sufficient = hasEvidenceFlag && groundedClaimsCount > 0
+        val rawNarrative = json.optString("analysisNarrative").trim()
+        val finalNarrative = if (!sufficient) {
+            INSUFFICIENT_EVIDENCE_MESSAGE
+        } else {
+            rawNarrative.ifBlank { INSUFFICIENT_EVIDENCE_MESSAGE }
+        }
+
+        val unconfirmedCount = legalHits.distinctBy { it.source.resolvedSourceId() }
+            .count { it.temporalStatus == LegalTemporalStatus.UNKNOWN || !it.temporalConfirmed }
+        val disclaimer = if (unconfirmedCount > 0) {
+            "تنبيه التحقق الزمني: يوجد $unconfirmedCount مصدر(مصادر) بحالة زمنية غير مؤكدة أو UNKNOWN، ولا يجوز الجزم بنفاذها قبل التثبت اليدوي من الباحث."
+        } else {
+            "جميع المصادر المطبقة محققة زمنياً ومفصولة بحسب مراتب المصادر التونسية؛ قرار الإدراج النهائي بيد الباحث."
+        }
+
+        return LegalAnalysisResult(
+            legalQuestion = legalQuestion,
+            appliedSources = parsedApplied,
+            analysisNarrative = finalNarrative,
+            claims = verifiedClaims,
+            uncertainties = uncertainties,
+            missingEvidence = missingList,
+            hasSufficientEvidence = sufficient,
+            temporalDisclaimer = disclaimer
         )
     }
 

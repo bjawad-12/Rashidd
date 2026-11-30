@@ -193,6 +193,24 @@
         "tags": { "type": "array" },
         "readingNotes": { "type": "string" },
         "fieldOrigins": { "type": "object" },
+        "legalSourceClass": {
+          "type": "string",
+          "enum": [
+            "OFFICIAL_LEGISLATION", "OFFICIAL_JOURNAL_PUBLICATION", "AMENDMENT_TEXT",
+            "REPEAL_TEXT", "TRANSITIONAL_PROVISION", "JUDICIAL_DECISION_COURT_OF_CASSATION",
+            "JUDICIAL_DECISION_COURT_OF_APPEAL", "JUDICIAL_DECISION_FIRST_INSTANCE",
+            "DOCTRINAL_COMMENTARY", "ACADEMIC_STUDY", "UNIVERSITY_LECTURE", "RESEARCHER_ANALYSIS"
+          ]
+        },
+        "legalSourceClassConfirmed": { "type": "boolean" },
+        "promulgationDate": { "type": "string" },
+        "publicationDate": { "type": "string" },
+        "entryIntoForceDate": { "type": "string" },
+        "lastAmendedDate": { "type": "string" },
+        "repealDate": { "type": "string" },
+        "temporalStatus": { "type": "string", "enum": ["IN_FORCE", "AMENDED", "REPEALED", "TRANSITIONAL", "UNKNOWN"] },
+        "temporalStatusSource": { "type": "string", "enum": ["manual", "extracted", "auto"] },
+        "temporalStatusConfirmed": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -466,6 +484,35 @@
         "geminiResponse", "quotations", "geminiClaims", "hasSufficientEvidence",
         "createdAt", "updatedAt"
       ]
+    },
+    "LegalAnalysisSession": {
+      "title": "LegalAnalysisSession",
+      "description": "Tunisian Legal Research Engine analysis session with priority-ordered sources, classified claims, conflicts, and temporal disclaimers.",
+      "type": "object",
+      "properties": {
+        "analysisId": { "type": "string" },
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "legalQuestion": { "type": "string" },
+        "sourceClassFilter": { "type": "string" },
+        "temporalStatusFilter": { "type": "string" },
+        "appliedSources": { "type": "array" },
+        "analysisNarrative": { "type": "string" },
+        "claims": { "type": "array" },
+        "uncertainties": { "type": "array" },
+        "missingEvidence": { "type": "array" },
+        "acceptedPassageIds": { "type": "array" },
+        "rejectedPassageIds": { "type": "array" },
+        "hasSufficientEvidence": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "analysisId", "userId", "projectId", "legalQuestion", "appliedSources",
+        "analysisNarrative", "claims", "uncertainties", "missingEvidence",
+        "acceptedPassageIds", "rejectedPassageIds", "hasSufficientEvidence",
+        "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -512,6 +559,10 @@
     "/users/{userId}/projects/{projectId}/retrieval_sessions/{sessionId}": {
       "schema": { "$ref": "#/entities/RetrievalSession" },
       "description": "Traceable retrieval & RAG analysis sessions with accepted/rejected passage IDs and claim citations."
+    },
+    "/users/{userId}/projects/{projectId}/legal_analyses/{analysisId}": {
+      "schema": { "$ref": "#/entities/LegalAnalysisSession" },
+      "description": "Tunisian Legal Research Engine analysis sessions with strict distinction between legal text, judicial interpretation, doctrinal opinion, researcher reasoning, and AI analysis."
     },
     "/users/{userId}/projects/{projectId}/supervisor_notes/{noteId}": {
       "schema": { "$ref": "#/entities/SupervisorNote" },

@@ -1267,5 +1267,333 @@ test("Prompt 4 Re-indexing creates append-only passages_history entries without 
   await assertFails(histRef.delete());
 });
 
+test("Prompt 5 SourceRecord legalSourceClass persists, supports query by class, and rejects non-legal sourceType classification", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  const projRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("projects")
+    .doc("proj_law_cls");
+  await assertSucceeds(projRef.set(validProjectPayload(ALICE_UID)));
+
+  // 1. Create legal SourceRecord with OFFICIAL_LEGISLATION
+  const legRef = projRef.collection("sources").doc("src_law_1");
+  await assertSucceeds(
+    legRef.set({
+      userId: ALICE_UID,
+      projectId: "proj_law_cls",
+      sourceId: "src_law_1",
+      discoveryMethod: "UPLOADED_FILE",
+      sourceRole: "PRIMARY_SOURCE",
+      author: "الجمهورية التونسية",
+      title: "مجلة الالتزامات والعقود",
+      pageCount: 10,
+      sourceType: "LEGISLATION",
+      language: "العربية",
+      verificationStatus: "verified",
+      extractionStatus: "extracted",
+      hasOcrPages: false,
+      collections: [],
+      tags: [],
+      fieldOrigins: {},
+      legalSourceClass: "OFFICIAL_LEGISLATION",
+      legalSourceClassConfirmed: true,
+      temporalStatus: "IN_FORCE",
+      temporalStatusSource: "manual",
+      temporalStatusConfirmed: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 2. Create second judicial SourceRecord with JUDICIAL_DECISION_COURT_OF_CASSATION
+  const judRef = projRef.collection("sources").doc("src_jud_1");
+  await assertSucceeds(
+    judRef.set({
+      userId: ALICE_UID,
+      projectId: "proj_law_cls",
+      sourceId: "src_jud_1",
+      discoveryMethod: "UPLOADED_FILE",
+      sourceRole: "PRIMARY_SOURCE",
+      author: "محكمة التعقيب التونسية",
+      title: "قرار تعقيبي مدني عدد 14520",
+      pageCount: 4,
+      sourceType: "JUDICIAL_DECISION",
+      language: "العربية",
+      verificationStatus: "verified",
+      extractionStatus: "extracted",
+      hasOcrPages: false,
+      collections: [],
+      tags: [],
+      fieldOrigins: {},
+      legalSourceClass: "JUDICIAL_DECISION_COURT_OF_CASSATION",
+      legalSourceClassConfirmed: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 3. Query sources filtered by legalSourceClass
+  const qSnap = await assertSucceeds(
+    projRef
+      .collection("sources")
+      .where("legalSourceClass", "==", "OFFICIAL_LEGISLATION")
+      .get()
+  );
+  if (qSnap.size !== 1 || qSnap.docs[0].id !== "src_law_1") {
+    throw new Error(`Expected 1 OFFICIAL_LEGISLATION doc, got ${qSnap.size}`);
+  }
+
+  // 4. Reject legalSourceClass on non-legal sourceType (e.g. FIQH_USUL)
+  await assertFails(
+    projRef.collection("sources").doc("src_islamic_reject").set({
+      userId: ALICE_UID,
+      projectId: "proj_law_cls",
+      sourceId: "src_islamic_reject",
+      discoveryMethod: "MANUAL_ENTRY",
+      sourceRole: "GENERAL_REFERENCE",
+      author: "مؤلف",
+      title: "كتاب فقهي",
+      pageCount: 1,
+      sourceType: "FIQH_USUL",
+      language: "العربية",
+      verificationStatus: "unverified",
+      extractionStatus: "not_applicable",
+      hasOcrPages: false,
+      collections: [],
+      tags: [],
+      fieldOrigins: {},
+      legalSourceClass: "OFFICIAL_LEGISLATION",
+      legalSourceClassConfirmed: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
+test("Prompt 5 legal_analyses subcollection enforces project existence, owner CRUD, and cross-user isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // Orphaned legal_analyses write without parent project MUST FAIL
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("projects")
+      .doc("missing_proj")
+      .collection("legal_analyses")
+      .doc("la_orphan")
+      .set({
+        analysisId: "la_orphan",
+        userId: ALICE_UID,
+        projectId: "missing_proj",
+        legalQuestion: "ما حكم الفصل 24؟",
+        appliedSources: [],
+        analysisNarrative: "نص",
+        claims: [],
+        uncertainties: [],
+        missingEvidence: [],
+        acceptedPassageIds: [],
+        rejectedPassageIds: [],
+        hasSufficientEvidence: false,
+        createdAt: now,
+        updatedAt: now,
+      })
+  );
+
+  const projRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("projects")
+    .doc("proj_law_2");
+  await assertSucceeds(projRef.set(validProjectPayload(ALICE_UID)));
+
+  const laRef = projRef.collection("legal_analyses").doc("la_1");
+  await assertSucceeds(
+    laRef.set({
+      analysisId: "la_1",
+      userId: ALICE_UID,
+      projectId: "proj_law_2",
+      legalQuestion: "ما شروط صحة التوقيع الإلكتروني في القانون التونسي؟",
+      sourceClassFilter: "OFFICIAL_LEGISLATION",
+      temporalStatusFilter: "IN_FORCE",
+      appliedSources: [
+        {
+          passageId: "psg_law_1",
+          sourceId: "src_law_1",
+          documentTitle: "مجلة الالتزامات والعقود",
+          pageNumber: 5,
+          sourceClass: "OFFICIAL_LEGISLATION",
+          temporalStatus: "IN_FORCE",
+          relevance: "نص تشريعي مباشر",
+        },
+      ],
+      analysisNarrative: "يُعتد بالكتب الإلكتروني متى استوفى شروط التوثيق القانونية.",
+      claims: [
+        {
+          claimText: "التوقيع الإلكتروني الموثق يساوي الكتب الخطي في الحجية.",
+          statementKind: "LEGAL_TEXT",
+          passageIds: ["psg_law_1"],
+          supportingPassageIds: ["psg_law_1"],
+          conflictingPassageIds: [],
+          confidence: "HIGH",
+          verificationStatus: "VERIFIED",
+        },
+      ],
+      uncertainties: [],
+      missingEvidence: [],
+      acceptedPassageIds: ["psg_law_1"],
+      rejectedPassageIds: [],
+      hasSufficientEvidence: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(laRef.get());
+  await assertSucceeds(projRef.collection("legal_analyses").get());
+
+  // Cross-user isolation: Bob cannot read, list, create, update, or delete Alice's legal_analyses
+  const bobAliceProj = bobDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("projects")
+    .doc("proj_law_2");
+
+  await assertFails(bobAliceProj.collection("legal_analyses").doc("la_1").get());
+  await assertFails(bobAliceProj.collection("legal_analyses").get());
+  await assertFails(
+    bobAliceProj.collection("legal_analyses").doc("la_bob").set({
+      analysisId: "la_bob",
+      userId: ALICE_UID,
+      projectId: "proj_law_2",
+      legalQuestion: "حقن غير مصرح",
+      appliedSources: [],
+      analysisNarrative: "غير مصرح",
+      claims: [],
+      uncertainties: [],
+      missingEvidence: [],
+      acceptedPassageIds: [],
+      rejectedPassageIds: [],
+      hasSufficientEvidence: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    bobAliceProj.collection("legal_analyses").doc("la_1").update({
+      acceptedPassageIds: [],
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertFails(bobAliceProj.collection("legal_analyses").doc("la_1").delete());
+});
+
+test("Prompt 5 Temporal status immutability blocks silent/unconfirmed overwrites while permitting explicit manual verification", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  const projRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("projects")
+    .doc("proj_law_temp");
+  await assertSucceeds(projRef.set(validProjectPayload(ALICE_UID)));
+
+  // Start with extracted/unconfirmed temporal status
+  const srcRef = projRef.collection("sources").doc("src_temp_1");
+  await assertSucceeds(
+    srcRef.set({
+      userId: ALICE_UID,
+      projectId: "proj_law_temp",
+      sourceId: "src_temp_1",
+      discoveryMethod: "UPLOADED_FILE",
+      sourceRole: "PRIMARY_SOURCE",
+      author: "الرائد الرسمي",
+      title: "قانون عدد 57 لسنة 2000",
+      pageCount: 3,
+      sourceType: "LEGISLATION",
+      language: "العربية",
+      verificationStatus: "partially_verified",
+      extractionStatus: "extracted",
+      hasOcrPages: false,
+      collections: [],
+      tags: [],
+      fieldOrigins: {},
+      legalSourceClass: "OFFICIAL_LEGISLATION",
+      legalSourceClassConfirmed: true,
+      temporalStatus: "UNKNOWN",
+      temporalStatusSource: "extracted",
+      temporalStatusConfirmed: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 1. Silent update changing temporalStatus without temporalStatusSource='manual' & confirmed=true MUST FAIL
+  await assertFails(
+    srcRef.update({
+      temporalStatus: "IN_FORCE",
+      updatedAt: new Date(Date.now() - 900),
+    })
+  );
+
+  // 2. Automated overwrite ('auto', unconfirmed) MUST FAIL
+  await assertFails(
+    srcRef.update({
+      temporalStatus: "IN_FORCE",
+      temporalStatusSource: "auto",
+      temporalStatusConfirmed: false,
+      updatedAt: new Date(Date.now() - 800),
+    })
+  );
+
+  // 3. Explicit manual verification with temporalStatusSource='manual' & temporalStatusConfirmed=true SUCCEEDS
+  await assertSucceeds(
+    srcRef.update({
+      temporalStatus: "IN_FORCE",
+      temporalStatusSource: "manual",
+      temporalStatusConfirmed: true,
+      promulgationDate: "2000-06-13",
+      entryIntoForceDate: "2000-06-20",
+      updatedAt: new Date(Date.now() - 700),
+    })
+  );
+
+  // 4. Subsequent non-manual / unconfirmed overwrite on already-confirmed record MUST FAIL
+  await assertFails(
+    srcRef.update({
+      temporalStatus: "REPEALED",
+      temporalStatusSource: "auto",
+      temporalStatusConfirmed: false,
+      updatedAt: new Date(Date.now() - 600),
+    })
+  );
+
+  // 5. Downgrading temporalStatusConfirmed to false MUST FAIL
+  await assertFails(
+    srcRef.update({
+      temporalStatusConfirmed: false,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // 6. Legitimate manual amendment update with explicit manual + confirmed SUCCEEDS
+  await assertSucceeds(
+    srcRef.update({
+      temporalStatus: "AMENDED",
+      temporalStatusSource: "manual",
+      temporalStatusConfirmed: true,
+      lastAmendedDate: "2024-03-01",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+});
+
+
 
 

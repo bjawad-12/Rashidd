@@ -180,6 +180,17 @@ data class SourceRecord(
     val tags: List<String> = emptyList(),
     val readingNotes: String? = null,
     val fieldOrigins: Map<String, String> = emptyMap(),
+    // Prompt 5 — Tunisian Legal Classification & Temporal Verification (nullable/opt-in)
+    val legalSourceClass: String? = null,
+    val legalSourceClassConfirmed: Boolean = false,
+    val promulgationDate: String? = null,
+    val publicationDate: String? = null,
+    val entryIntoForceDate: String? = null,
+    val lastAmendedDate: String? = null,
+    val repealDate: String? = null,
+    val temporalStatus: String? = null,
+    val temporalStatusSource: String? = null,
+    val temporalStatusConfirmed: Boolean = false,
     val createdAt: Timestamp? = null,
     val updatedAt: Timestamp? = null
 ) {
@@ -189,6 +200,14 @@ data class SourceRecord(
     fun categoryEnum(): SourceCategory = SourceCategory.fromRaw(sourceType)
     fun verificationEnum(): SourceVerificationStatus = SourceVerificationStatus.fromRaw(verificationStatus)
     fun extractionStatusEnum(): SourceExtractionStatus = SourceExtractionStatus.fromRaw(extractionStatus)
+    fun legalSourceClassEnum(): LegalSourceClass? = LegalSourceClass.fromRaw(legalSourceClass)
+    fun temporalStatusEnum(): LegalTemporalStatus = LegalTemporalStatus.fromRaw(temporalStatus)
+    fun supportsLegalClassification(): Boolean = categoryEnum() in setOf(
+        SourceCategory.LEGISLATION,
+        SourceCategory.JUDICIAL_DECISION,
+        SourceCategory.LEGAL_BOOK,
+        SourceCategory.ARTICLE
+    )
 
     fun originOf(fieldKey: String): FieldOrigin? = FieldOrigin.fromRaw(fieldOrigins[fieldKey])
 

@@ -6,6 +6,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ai.ExtractedSourceMetadata
+import com.example.data.ai.LegalAnalysisResult
 import com.example.data.ai.ParagraphSuggestionResult
 import com.example.data.ai.ProblematicReviewResult
 import com.example.data.ai.RagAnalysisResult
@@ -44,6 +45,10 @@ import com.example.domain.model.GuideConflictDetector
 import com.example.domain.model.GuideExtractionStatus
 import com.example.domain.model.GuideRuleCategory
 import com.example.domain.model.GuideScope
+import com.example.domain.model.LegalAnalysisSession
+import com.example.domain.model.LegalRetrievedHit
+import com.example.domain.model.LegalSourceClass
+import com.example.domain.model.LegalTemporalStatus
 import com.example.domain.model.OutlineLevel
 import com.example.domain.model.OutlineNode
 import com.example.domain.model.OutlineNodeStatus
@@ -71,6 +76,7 @@ import com.example.domain.model.SourceVerificationStatus
 import com.example.domain.model.SupervisorNote
 import com.example.domain.model.SupervisorNoteStatus
 import com.example.domain.model.SupervisorNoteType
+import com.example.domain.model.TunisianLegalEngine
 import com.example.domain.model.UniversityGuideDocument
 import com.example.domain.model.UniversityGuideRule
 import kotlinx.coroutines.flow.catch
@@ -373,6 +379,38 @@ class WorkspaceViewModel(
 
     private val _isSearchingPassages = MutableStateFlow(false)
     val isSearchingPassages: StateFlow<Boolean> = _isSearchingPassages.asStateFlow()
+
+    // --- Prompt 5: Tunisian Legal Research Engine ---
+
+    val legalAnalysesState: StateFlow<UiState<List<LegalAnalysisSession>>> =
+        repository.observeLegalAnalyses(currentUserId, projectId)
+            .asUiStateFlow(viewModelScope, TAG, "تعذّر تحميل سجل التحليلات القانونية التونسية.")
+
+    private val _legalSourceClassFilter = MutableStateFlow<LegalSourceClass?>(null)
+    val legalSourceClassFilter: StateFlow<LegalSourceClass?> = _legalSourceClassFilter.asStateFlow()
+
+    private val _legalTemporalStatusFilter = MutableStateFlow<LegalTemporalStatus?>(null)
+    val legalTemporalStatusFilter: StateFlow<LegalTemporalStatus?> = _legalTemporalStatusFilter.asStateFlow()
+
+    private val _lastLegalQuestion = MutableStateFlow("")
+    val lastLegalQuestion: StateFlow<String> = _lastLegalQuestion.asStateFlow()
+
+    private val _legalRetrievedHits = MutableStateFlow<List<LegalRetrievedHit>>(emptyList())
+    val legalRetrievedHits: StateFlow<List<LegalRetrievedHit>> = _legalRetrievedHits.asStateFlow()
+
+    private val _legalAcceptedPassageIds = MutableStateFlow<Set<String>>(emptySet())
+    val legalAcceptedPassageIds: StateFlow<Set<String>> = _legalAcceptedPassageIds.asStateFlow()
+
+    private val _legalRejectedPassageIds = MutableStateFlow<Set<String>>(emptySet())
+    val legalRejectedPassageIds: StateFlow<Set<String>> = _legalRejectedPassageIds.asStateFlow()
+
+    private val _legalAnalysisState =
+        MutableStateFlow<AiActionState<LegalAnalysisResult>>(AiActionState.Idle)
+    val legalAnalysisState: StateFlow<AiActionState<LegalAnalysisResult>> =
+        _legalAnalysisState.asStateFlow()
+
+    private val _isSearchingLegal = MutableStateFlow(false)
+    val isSearchingLegal: StateFlow<Boolean> = _isSearchingLegal.asStateFlow()
 
     fun clearFeedback() {
         _message.value = null
@@ -2043,6 +2081,243 @@ class WorkspaceViewModel(
                     message = aiErr?.userMessage
                         ?: err.localizedMessage
                         ?: "تعذّر إجراء التحليل الموثّق بالأدلة عبر Gemini.",
+                    category = aiErr?.category
+                )
+            }
+        }
+    }
+
+    // --- Prompt 5: Tunisian Legal Research Engine Actions ---
+
+    fun assignLegalSourceClass(
+        source: SourceRecord,
+        legalSourceClass: LegalSourceClass?,
+        confirmedByResearcher: Boolean = true
+    ) {
+        if (!source.supportsLegalClassification()) {
+            _error.value = "التصنيف القانوني التونسي متاح للمصادر القانونية فقط (تشريع، قرار قضائي، كتاب قانوني، مقال)."
+            return
+        }
+        val sid = source.resolvedSourceId()
+        if (sid.isBlank()) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.assignLegalSourceClassification(
+                userId = currentUserId,
+                projectId = projectId,
+                sourceId = sid,
+                legalSourceClass = legalSourceClass,
+                confirmedByResearcher = confirmedByResearcher
+            ).onSuccess {
+                _message.value = if (legalSourceClass != null) {
+                    "تم تعيين التصنيف القانوني: ${legalSourceClass.labelAr}"
+                } else {
+                    "تمت إزالة التصنيف القانوني التونسي عن المصدر."
+                }
+            }.onFailure { err ->
+                _error.value = err.localizedMessage ?: "تعذّر تحديث التصنيف القانوني للمصدر."
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun updateLegalTemporalStatus(
+        source: SourceRecord,
+        temporalStatus: LegalTemporalStatus,
+        promulgationDate: String? = null,
+        publicationDate: String? = null,
+        entryIntoForceDate: String? = null,
+        lastAmendedDate: String? = null,
+        repealDate: String? = null,
+        confirmedByResearcher: Boolean = true
+    ) {
+        val sid = source.resolvedSourceId()
+        if (sid.isBlank()) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.updateLegalTemporalStatus(
+                userId = currentUserId,
+                projectId = projectId,
+                sourceId = sid,
+                temporalStatus = temporalStatus,
+                promulgationDate = promulgationDate,
+                publicationDate = publicationDate,
+                entryIntoForceDate = entryIntoForceDate,
+                lastAmendedDate = lastAmendedDate,
+                repealDate = repealDate,
+                temporalStatusSource = "manual",
+                confirmedByResearcher = confirmedByResearcher
+            ).onSuccess {
+                _message.value = "تم تحديث الحالة الزمنية للمصدر: ${temporalStatus.labelAr}"
+            }.onFailure { err ->
+                _error.value = err.localizedMessage ?: "تعذّر تحديث الحالة الزمنية للمصدر."
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun setLegalSourceClassFilter(filter: LegalSourceClass?) {
+        _legalSourceClassFilter.value = filter
+    }
+
+    fun setLegalTemporalStatusFilter(filter: LegalTemporalStatus?) {
+        _legalTemporalStatusFilter.value = filter
+    }
+
+    fun searchTunisianLegalSources(
+        query: String,
+        backend: SearchBackend = SearchBackend.KEYWORD,
+        overridePassages: List<SourcePassage>? = null,
+        overrideSources: List<SourceRecord>? = null
+    ) {
+        val cleanQuery = query.trim()
+        _lastLegalQuestion.value = cleanQuery
+        _legalAcceptedPassageIds.value = emptySet()
+        _legalRejectedPassageIds.value = emptySet()
+        _legalAnalysisState.value = AiActionState.Idle
+
+        if (cleanQuery.isEmpty()) {
+            _legalRetrievedHits.value = emptyList()
+            _error.value = "يرجى إدخال السؤال القانوني أو عبارة البحث."
+            return
+        }
+
+        viewModelScope.launch {
+            _isSearchingLegal.value = true
+            try {
+                val basePassages = overridePassages
+                    ?: (projectPassagesState.value as? UiState.Success)?.data.orEmpty()
+                val sourcesList = overrideSources
+                    ?: (sourceRecordsState.value as? UiState.Success)?.data.orEmpty()
+                val sourcesById = sourcesList.associateBy { it.resolvedSourceId() }
+
+                val rawHits = when (backend) {
+                    SearchBackend.EXACT_TEXT -> ResearchPassageEngine.searchExactText(
+                        query = cleanQuery,
+                        passages = basePassages,
+                        limit = 60
+                    )
+                    SearchBackend.KEYWORD -> ResearchPassageEngine.searchByKeywords(
+                        query = cleanQuery,
+                        passages = basePassages,
+                        limit = 60
+                    )
+                    SearchBackend.SEMANTIC -> {
+                        val emb = aiService.generateTextEmbedding(cleanQuery)
+                        if (emb.isSuccess) {
+                            ResearchPassageEngine.searchSemanticWithVector(
+                                queryVector = emb.getOrThrow(),
+                                passages = basePassages,
+                                limit = 60
+                            )
+                        } else {
+                            _error.value = (emb.exceptionOrNull() as? RasheedAiException)?.userMessage
+                                ?: emb.exceptionOrNull()?.localizedMessage
+                                ?: "البحث الدلالي يتطلب إعدادات Firebase الحقيقية."
+                            emptyList()
+                        }
+                    }
+                }
+
+                _legalRetrievedHits.value = TunisianLegalEngine.filterAndPrioritizeLegalHits(
+                    hits = rawHits,
+                    sourcesById = sourcesById,
+                    classFilter = _legalSourceClassFilter.value,
+                    temporalFilter = _legalTemporalStatusFilter.value
+                )
+            } finally {
+                _isSearchingLegal.value = false
+            }
+        }
+    }
+
+    fun acceptLegalPassage(passageId: String) {
+        if (passageId.isBlank()) return
+        _legalAcceptedPassageIds.value = _legalAcceptedPassageIds.value + passageId
+        _legalRejectedPassageIds.value = _legalRejectedPassageIds.value - passageId
+    }
+
+    fun rejectLegalPassage(passageId: String) {
+        if (passageId.isBlank()) return
+        _legalRejectedPassageIds.value = _legalRejectedPassageIds.value + passageId
+        _legalAcceptedPassageIds.value = _legalAcceptedPassageIds.value - passageId
+    }
+
+    fun clearLegalPassageDecision(passageId: String) {
+        if (passageId.isBlank()) return
+        _legalAcceptedPassageIds.value = _legalAcceptedPassageIds.value - passageId
+        _legalRejectedPassageIds.value = _legalRejectedPassageIds.value - passageId
+    }
+
+    fun runTunisianLegalAnalysis(
+        project: ResearchProject,
+        question: String = _lastLegalQuestion.value,
+        overrideHits: List<LegalRetrievedHit>? = null,
+        overrideSources: List<SourceRecord>? = null
+    ) {
+        val cleanQuestion = question.trim().ifBlank { _lastLegalQuestion.value.trim() }
+        if (cleanQuestion.isEmpty()) {
+            _legalAnalysisState.value = AiActionState.Error("يرجى كتابة السؤال القانوني قبل طلب التحليل.")
+            return
+        }
+
+        val allHits = overrideHits ?: _legalRetrievedHits.value
+        val retrievedIds = allHits.map { it.hit.passage.resolvedPassageId() }.toSet()
+        val rejected = _legalRejectedPassageIds.value.intersect(retrievedIds)
+        val explicitAccepted = _legalAcceptedPassageIds.value.intersect(retrievedIds) - rejected
+
+        val activeHits = if (explicitAccepted.isNotEmpty()) {
+            allHits.filter { it.hit.passage.resolvedPassageId() in explicitAccepted }
+        } else {
+            allHits.filter { it.hit.passage.resolvedPassageId() !in rejected }
+        }.sortedWith(compareBy<LegalRetrievedHit>({ it.priorityTier }, { it.priorityRank }, { -it.hit.score }))
+
+        val sourcesList = overrideSources
+            ?: (sourceRecordsState.value as? UiState.Success)?.data.orEmpty()
+        val researcherNotes = TunisianLegalEngine.buildResearcherReasoningClaims(sourcesList, cleanQuestion)
+
+        viewModelScope.launch {
+            _legalAnalysisState.value = AiActionState.Loading
+            aiService.analyzeTunisianLegalQuestion(
+                project = project,
+                legalQuestion = cleanQuestion,
+                legalHits = activeHits,
+                researcherNotes = researcherNotes
+            ).onSuccess { result ->
+                val session = LegalAnalysisSession(
+                    userId = currentUserId,
+                    projectId = projectId,
+                    legalQuestion = cleanQuestion,
+                    sourceClassFilter = _legalSourceClassFilter.value?.name,
+                    temporalStatusFilter = _legalTemporalStatusFilter.value?.name,
+                    appliedSources = result.appliedSources,
+                    analysisNarrative = result.analysisNarrative,
+                    claims = result.claims,
+                    uncertainties = result.uncertainties,
+                    missingEvidence = result.missingEvidence,
+                    acceptedPassageIds = activeHits.map { it.hit.passage.resolvedPassageId() }.distinct(),
+                    rejectedPassageIds = rejected.toList(),
+                    hasSufficientEvidence = result.hasSufficientEvidence
+                )
+                val saveRes = repository.saveLegalAnalysis(currentUserId, projectId, session)
+                val savedId = saveRes.getOrNull()
+                val saveWarning = saveRes.exceptionOrNull()?.let { err ->
+                    "تم عرض التحليل القانوني، لكن تعذّر حفظ الجلسة (${err.localizedMessage ?: "خطأ في الحفظ"})."
+                }
+                if (saveWarning != null) {
+                    _error.value = saveWarning
+                }
+                _legalAnalysisState.value = AiActionState.Success(
+                    data = result,
+                    logId = savedId,
+                    logWarning = saveWarning
+                )
+            }.onFailure { err ->
+                val aiErr = err as? RasheedAiException
+                _legalAnalysisState.value = AiActionState.Error(
+                    message = aiErr?.userMessage
+                        ?: err.localizedMessage
+                        ?: "تعذّر إجراء التحليل القانوني التونسي عبر Gemini.",
                     category = aiErr?.category
                 )
             }

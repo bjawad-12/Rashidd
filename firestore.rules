@@ -32,6 +32,10 @@ service cloud.firestore {
       return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
     }
 
+    function optStr(data, field) {
+      return data.get(field, '') is string;
+    }
+
     function isValidDegree(val) {
       return val in ['LICENSE', 'MASTER', 'DOCTORATE', 'INDEPENDENT'];
     }
@@ -174,17 +178,17 @@ service cloud.firestore {
              data.title is string && data.title.size() >= 1 && data.title.size() <= 300 &&
              data.author is string && data.author.size() <= 200 &&
              data.verifiedByResearcher is bool &&
-             validOptString(data, 'publisher', 200) &&
-             validOptString(data, 'edition', 80) &&
-             validOptString(data, 'year', 40) &&
-             validOptString(data, 'volumeOrPart', 80) &&
-             validOptString(data, 'pageRange', 80) &&
-             validOptString(data, 'legalStatus', 80) &&
-             validOptString(data, 'madhhabOrJurisdiction', 120) &&
+             optStr(data, 'publisher') &&
+             optStr(data, 'edition') &&
+             optStr(data, 'year') &&
+             optStr(data, 'volumeOrPart') &&
+             optStr(data, 'pageRange') &&
+             optStr(data, 'legalStatus') &&
+             optStr(data, 'madhhabOrJurisdiction') &&
              validOptString(data, 'readingSummary', 4000) &&
              validOptString(data, 'literalQuote', 4000) &&
              validOptString(data, 'researcherComment', 2000) &&
-             validOptString(data, 'urlOrIdentifier', 500) &&
+             optStr(data, 'urlOrIdentifier') &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -206,6 +210,37 @@ service cloud.firestore {
              ]);
     }
 
+    function isValidLegalSourceFields(data) {
+      return (!('legalSourceClass' in data) || (
+               data.sourceType in ['LEGISLATION', 'JUDICIAL_DECISION', 'LEGAL_BOOK', 'ARTICLE'] &&
+               data.legalSourceClass in [
+                 'OFFICIAL_LEGISLATION', 'OFFICIAL_JOURNAL_PUBLICATION', 'AMENDMENT_TEXT',
+                 'REPEAL_TEXT', 'TRANSITIONAL_PROVISION', 'JUDICIAL_DECISION_COURT_OF_CASSATION',
+                 'JUDICIAL_DECISION_COURT_OF_APPEAL', 'JUDICIAL_DECISION_FIRST_INSTANCE',
+                 'DOCTRINAL_COMMENTARY', 'ACADEMIC_STUDY', 'UNIVERSITY_LECTURE', 'RESEARCHER_ANALYSIS'
+               ]
+             )) &&
+             (!('legalSourceClassConfirmed' in data) || data.legalSourceClassConfirmed is bool) &&
+             optStr(data, 'promulgationDate') &&
+             optStr(data, 'publicationDate') &&
+             optStr(data, 'entryIntoForceDate') &&
+             optStr(data, 'lastAmendedDate') &&
+             optStr(data, 'repealDate') &&
+             (!('temporalStatus' in data) || data.temporalStatus in ['IN_FORCE', 'AMENDED', 'REPEALED', 'TRANSITIONAL', 'UNKNOWN']) &&
+             (!('temporalStatusSource' in data) || data.temporalStatusSource in ['manual', 'extracted', 'auto']) &&
+             (!('temporalStatusConfirmed' in data) || data.temporalStatusConfirmed is bool);
+    }
+
+    function isValidLegalTemporalUpdate(inc, ext) {
+      return (inc.get('temporalStatusSource', '') == 'manual' &&
+              inc.get('temporalStatusConfirmed', false) == true) ||
+             (
+               inc.get('temporalStatus', null) == ext.get('temporalStatus', null) &&
+               ext.get('temporalStatusConfirmed', false) != true &&
+               inc.get('temporalStatusConfirmed', false) != true
+             );
+    }
+
     function isValidSourceRecord(data, userId, projectId, sourceId) {
       return data.userId == userId &&
              data.projectId == projectId &&
@@ -214,37 +249,79 @@ service cloud.firestore {
              data.sourceRole in ['GENERAL_REFERENCE', 'PREVIOUS_STUDY', 'THEORETICAL_FRAMEWORK', 'PRIMARY_SOURCE'] &&
              data.author is string && data.author.size() <= 200 &&
              data.title is string && data.title.size() >= 1 && data.title.size() <= 300 &&
-             (!('publisher' in data) || (data.publisher is string && data.publisher.size() <= 200)) &&
-             (!('publicationPlace' in data) || (data.publicationPlace is string && data.publicationPlace.size() <= 120)) &&
-             (!('publicationYear' in data) || (data.publicationYear is string && data.publicationYear.size() <= 40)) &&
-             (!('edition' in data) || (data.edition is string && data.edition.size() <= 80)) &&
-             (!('volume' in data) || (data.volume is string && data.volume.size() <= 80)) &&
+             optStr(data, 'publisher') &&
+             optStr(data, 'publicationPlace') &&
+             optStr(data, 'publicationYear') &&
+             optStr(data, 'edition') &&
+             optStr(data, 'volume') &&
              data.pageCount is int && data.pageCount >= 0 && data.pageCount <= 20000 &&
              data.sourceType in [
                'LEGISLATION', 'JUDICIAL_DECISION', 'LEGAL_BOOK', 'ISLAMIC_HERITAGE',
                'FIQH_USUL', 'HADITH_TAFSIR', 'THESIS', 'ARTICLE', 'LECTURE', 'OTHER'
              ] &&
              data.language is string && data.language.size() >= 1 && data.language.size() <= 80 &&
-             (!('subject' in data) || (data.subject is string && data.subject.size() <= 200)) &&
+             optStr(data, 'subject') &&
              data.verificationStatus in ['verified', 'partially_verified', 'unverified'] &&
-             (!('originalFilePath' in data) || (data.originalFilePath is string && data.originalFilePath.size() <= 500)) &&
-             (!('originalFileName' in data) || (data.originalFileName is string && data.originalFileName.size() <= 260)) &&
-             (!('mimeType' in data) || (data.mimeType is string && data.mimeType.size() <= 150)) &&
-             (!('fileHash' in data) || (data.fileHash is string && data.fileHash.size() <= 128)) &&
-             (!('sourceUrl' in data) || (data.sourceUrl is string && data.sourceUrl.size() <= 500)) &&
-             (!('manualExcerpt' in data) || (data.manualExcerpt is string && data.manualExcerpt.size() <= 8000)) &&
+             optStr(data, 'originalFilePath') &&
+             optStr(data, 'originalFileName') &&
+             optStr(data, 'mimeType') &&
+             optStr(data, 'fileHash') &&
+             optStr(data, 'sourceUrl') &&
+             validOptString(data, 'manualExcerpt', 8000) &&
              (!('manualExcerptPage' in data) || (data.manualExcerptPage is int && data.manualExcerptPage >= 1 && data.manualExcerptPage <= 20000)) &&
              data.extractionStatus in [
                'not_applicable', 'queued', 'extracting', 'extracted',
                'needs_verification', 'partial', 'failed'
              ] &&
-             (!('extractionMessage' in data) || (data.extractionMessage is string && data.extractionMessage.size() <= 1000)) &&
+             validOptString(data, 'extractionMessage', 1000) &&
              data.hasOcrPages is bool &&
              isValidSourceCollections(data.collections) &&
              isValidSourceTags(data.tags) &&
-             (!('readingNotes' in data) || (data.readingNotes is string && data.readingNotes.size() <= 8000)) &&
+             validOptString(data, 'readingNotes', 8000) &&
              isValidFieldOrigins(data.fieldOrigins) &&
+             isValidLegalSourceFields(data) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSourceRecordUpdate(data) {
+      return data.sourceRole in ['GENERAL_REFERENCE', 'PREVIOUS_STUDY', 'THEORETICAL_FRAMEWORK', 'PRIMARY_SOURCE'] &&
+             data.author is string &&
+             data.title is string && data.title.size() >= 1 &&
+             data.pageCount is int && data.pageCount >= 0 &&
+             data.sourceType in [
+               'LEGISLATION', 'JUDICIAL_DECISION', 'LEGAL_BOOK', 'ISLAMIC_HERITAGE',
+               'FIQH_USUL', 'HADITH_TAFSIR', 'THESIS', 'ARTICLE', 'LECTURE', 'OTHER'
+             ] &&
+             data.verificationStatus in ['verified', 'partially_verified', 'unverified'] &&
+             data.extractionStatus in [
+               'not_applicable', 'queued', 'extracting', 'extracted',
+               'needs_verification', 'partial', 'failed'
+             ] &&
+             data.hasOcrPages is bool &&
+             data.collections is list && data.collections.size() <= 10 &&
+             data.tags is list && data.tags.size() <= 15 &&
+             data.fieldOrigins is map && data.fieldOrigins.size() <= 11 &&
+             (!('legalSourceClass' in data) || (
+               data.sourceType in ['LEGISLATION', 'JUDICIAL_DECISION', 'LEGAL_BOOK', 'ARTICLE'] &&
+               data.legalSourceClass in [
+                 'OFFICIAL_LEGISLATION', 'OFFICIAL_JOURNAL_PUBLICATION', 'AMENDMENT_TEXT',
+                 'REPEAL_TEXT', 'TRANSITIONAL_PROVISION', 'JUDICIAL_DECISION_COURT_OF_CASSATION',
+                 'JUDICIAL_DECISION_COURT_OF_APPEAL', 'JUDICIAL_DECISION_FIRST_INSTANCE',
+                 'DOCTRINAL_COMMENTARY', 'ACADEMIC_STUDY', 'UNIVERSITY_LECTURE', 'RESEARCHER_ANALYSIS'
+               ]
+             )) &&
+             (!('temporalStatus' in data) || data.temporalStatus in ['IN_FORCE', 'AMENDED', 'REPEALED', 'TRANSITIONAL', 'UNKNOWN']) &&
+             (!('temporalStatusSource' in data) || data.temporalStatusSource in ['manual', 'extracted', 'auto']) &&
+             (!('temporalStatusConfirmed' in data) || data.temporalStatusConfirmed is bool) &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidResearchSourceUpdate(data) {
+      return data.sourceType in ['BOOK', 'ARTICLE', 'THESIS', 'LEGISLATION', 'COURT_RULING', 'HERITAGE_BOOK', 'WEB_SOURCE', 'OTHER'] &&
+             data.title is string && data.title.size() >= 1 &&
+             data.author is string &&
+             data.verifiedByResearcher is bool &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
@@ -319,6 +396,25 @@ service cloud.firestore {
              data.geminiResponse is string && data.geminiResponse.size() <= 30000 &&
              data.quotations is list && data.quotations.size() <= 40 &&
              data.geminiClaims is list && data.geminiClaims.size() <= 40 &&
+             data.hasSufficientEvidence is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidLegalAnalysisSession(data, userId, projectId, analysisId) {
+      return data.userId == userId &&
+             data.projectId == projectId &&
+             data.analysisId == analysisId &&
+             data.legalQuestion is string && data.legalQuestion.size() >= 1 && data.legalQuestion.size() <= 2000 &&
+             validOptString(data, 'sourceClassFilter', 80) &&
+             validOptString(data, 'temporalStatusFilter', 40) &&
+             data.appliedSources is list && data.appliedSources.size() <= 40 &&
+             data.analysisNarrative is string && data.analysisNarrative.size() <= 30000 &&
+             data.claims is list && data.claims.size() <= 50 &&
+             data.uncertainties is list && data.uncertainties.size() <= 30 &&
+             data.missingEvidence is list && data.missingEvidence.size() <= 30 &&
+             data.acceptedPassageIds is list && data.acceptedPassageIds.size() <= 100 &&
+             data.rejectedPassageIds is list && data.rejectedPassageIds.size() <= 100 &&
              data.hasSufficientEvidence is bool &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
@@ -657,7 +753,11 @@ service cloud.firestore {
                                  'mimeType', 'fileHash', 'sourceUrl', 'manualExcerpt',
                                  'manualExcerptPage', 'extractionStatus', 'extractionMessage',
                                  'hasOcrPages', 'collections', 'tags', 'readingNotes',
-                                 'fieldOrigins', 'createdAt', 'updatedAt'
+                                 'fieldOrigins', 'legalSourceClass', 'legalSourceClassConfirmed',
+                                 'promulgationDate', 'publicationDate', 'entryIntoForceDate',
+                                 'lastAmendedDate', 'repealDate', 'temporalStatus',
+                                 'temporalStatusSource', 'temporalStatusConfirmed',
+                                 'createdAt', 'updatedAt'
                                ])
                              ) ||
                              (
@@ -688,6 +788,7 @@ service cloud.firestore {
                                ('discoveryMethod' in existing()) &&
                                incoming().sourceId == existing().sourceId &&
                                incoming().discoveryMethod == existing().discoveryMethod &&
+                               isValidLegalTemporalUpdate(incoming(), existing()) &&
                                incoming().diff(existing()).affectedKeys().hasOnly([
                                  'sourceRole', 'author', 'title', 'publisher', 'publicationPlace',
                                  'publicationYear', 'edition', 'volume', 'pageCount', 'sourceType',
@@ -695,13 +796,17 @@ service cloud.firestore {
                                  'originalFileName', 'mimeType', 'fileHash', 'sourceUrl',
                                  'manualExcerpt', 'manualExcerptPage', 'extractionStatus',
                                  'extractionMessage', 'hasOcrPages', 'collections', 'tags',
-                                 'readingNotes', 'fieldOrigins', 'updatedAt'
+                                 'readingNotes', 'fieldOrigins', 'legalSourceClass',
+                                 'legalSourceClassConfirmed', 'promulgationDate', 'publicationDate',
+                                 'entryIntoForceDate', 'lastAmendedDate', 'repealDate',
+                                 'temporalStatus', 'temporalStatusSource', 'temporalStatusConfirmed',
+                                 'updatedAt'
                                ]) &&
-                               isValidSourceRecord(incoming(), userId, projectId, sourceId)
+                               isValidSourceRecordUpdate(incoming())
                              ) ||
                              (
                                !('discoveryMethod' in existing()) &&
-                               isValidResearchSource(incoming(), userId, projectId) &&
+                               isValidResearchSourceUpdate(incoming()) &&
                                incoming().diff(existing()).affectedKeys().hasOnly([
                                  'sourceType', 'title', 'author', 'publisher', 'edition',
                                  'year', 'volumeOrPart', 'pageRange', 'legalStatus',
@@ -1025,6 +1130,45 @@ service cloud.firestore {
                            isValidRetrievalSession(incoming(), userId, projectId, sessionId);
 
           allow delete: if isOwner(userId) && isValidId(sessionId);
+        }
+
+        // 11. Tunisian Legal Research Engine Analyses (Prompt 5)
+        match /legal_analyses/{analysisId} {
+          allow get: if isOwner(userId) && isValidId(analysisId);
+          allow list: if isOwner(userId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(analysisId) &&
+                           projectExists(userId, projectId) &&
+                           incoming().keys().hasAll([
+                             'analysisId', 'userId', 'projectId', 'legalQuestion',
+                             'appliedSources', 'analysisNarrative', 'claims',
+                             'uncertainties', 'missingEvidence', 'acceptedPassageIds',
+                             'rejectedPassageIds', 'hasSufficientEvidence', 'createdAt', 'updatedAt'
+                           ]) &&
+                           incoming().keys().hasOnly([
+                             'analysisId', 'userId', 'projectId', 'legalQuestion',
+                             'sourceClassFilter', 'temporalStatusFilter',
+                             'appliedSources', 'analysisNarrative', 'claims',
+                             'uncertainties', 'missingEvidence', 'acceptedPassageIds',
+                             'rejectedPassageIds', 'hasSufficientEvidence', 'createdAt', 'updatedAt'
+                           ]) &&
+                           isValidLegalAnalysisSession(incoming(), userId, projectId, analysisId);
+
+          allow update: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(analysisId) &&
+                           incoming().userId == existing().userId &&
+                           incoming().projectId == existing().projectId &&
+                           incoming().analysisId == existing().analysisId &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'acceptedPassageIds', 'rejectedPassageIds', 'updatedAt'
+                           ]) &&
+                           isValidLegalAnalysisSession(incoming(), userId, projectId, analysisId);
+
+          allow delete: if isOwner(userId) && isValidId(analysisId);
         }
       }
     }

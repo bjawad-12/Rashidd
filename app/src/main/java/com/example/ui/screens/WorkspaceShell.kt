@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.FormatQuote
+import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.ManageSearch
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Output
@@ -79,6 +80,7 @@ enum class WorkspaceModule(val labelAr: String, val icon: ImageVector) {
     FOOTNOTES("الهوامش والمراجع", Icons.Default.FormatQuote),
     SOURCES("المصادر", Icons.Default.Book),
     RETRIEVAL("البحث العلمي", Icons.Default.ManageSearch),
+    TUNISIAN_LAW("القانون التونسي", Icons.Default.Gavel),
     PRIOR_STUDIES("الدراسات السابقة", Icons.AutoMirrored.Filled.ListAlt),
     SUPERVISOR_NOTES("ملاحظات المشرف", Icons.Default.EditNote),
     INTEGRITY_REVIEW("النزاهة والمراجعة", Icons.Default.VerifiedUser),
@@ -136,6 +138,14 @@ fun WorkspaceShell(
     val ragAnalysisState by viewModel.ragAnalysisState.collectAsStateWithLifecycle()
     val isIndexingPassages by viewModel.isIndexingPassages.collectAsStateWithLifecycle()
     val isSearchingPassages by viewModel.isSearchingPassages.collectAsStateWithLifecycle()
+    val legalAnalysesState by viewModel.legalAnalysesState.collectAsStateWithLifecycle()
+    val legalSourceClassFilter by viewModel.legalSourceClassFilter.collectAsStateWithLifecycle()
+    val legalTemporalStatusFilter by viewModel.legalTemporalStatusFilter.collectAsStateWithLifecycle()
+    val legalRetrievedHits by viewModel.legalRetrievedHits.collectAsStateWithLifecycle()
+    val legalAcceptedPassageIds by viewModel.legalAcceptedPassageIds.collectAsStateWithLifecycle()
+    val legalRejectedPassageIds by viewModel.legalRejectedPassageIds.collectAsStateWithLifecycle()
+    val legalAnalysisState by viewModel.legalAnalysisState.collectAsStateWithLifecycle()
+    val isSearchingLegal by viewModel.isSearchingLegal.collectAsStateWithLifecycle()
 
     LaunchedEffect(message, error) {
         val text = error ?: message
@@ -362,6 +372,7 @@ fun WorkspaceShell(
                                     val sourceRecords = (sourceRecordsState as? UiState.Success)?.data.orEmpty()
                                     val indexedPassages = (projectPassagesState as? UiState.Success)?.data.orEmpty()
                                     val retrievalSessions = (retrievalSessionsState as? UiState.Success)?.data.orEmpty()
+                                    val legalAnalysesHistory = (legalAnalysesState as? UiState.Success)?.data.orEmpty()
 
                                     when (currentModule) {
                                         WorkspaceModule.OVERVIEW -> WorkspaceOverviewModule(
@@ -544,6 +555,47 @@ fun WorkspaceShell(
                                             onClearPassageDecision = viewModel::clearPassageDecision,
                                             onRunGroundedAnalysis = { q ->
                                                 viewModel.runEvidenceGroundedAnalysis(loadedProject, q)
+                                            }
+                                        )
+
+                                        WorkspaceModule.TUNISIAN_LAW -> TunisianLawModule(
+                                            project = loadedProject,
+                                            sources = sourceRecords,
+                                            indexedPassages = indexedPassages,
+                                            selectedClassFilter = legalSourceClassFilter,
+                                            selectedTemporalFilter = legalTemporalStatusFilter,
+                                            retrievedHits = legalRetrievedHits,
+                                            acceptedPassageIds = legalAcceptedPassageIds,
+                                            rejectedPassageIds = legalRejectedPassageIds,
+                                            legalAnalysisState = legalAnalysisState,
+                                            legalAnalysesHistory = legalAnalysesHistory,
+                                            isSearchingLegal = isSearchingLegal,
+                                            isBusy = isBusy,
+                                            onAssignLegalClass = { src, cls, conf ->
+                                                viewModel.assignLegalSourceClass(src, cls, conf)
+                                            },
+                                            onUpdateTemporalStatus = { src, status, prom, pub, force, amend, rep, conf ->
+                                                viewModel.updateLegalTemporalStatus(
+                                                    source = src,
+                                                    temporalStatus = status,
+                                                    promulgationDate = prom,
+                                                    publicationDate = pub,
+                                                    entryIntoForceDate = force,
+                                                    lastAmendedDate = amend,
+                                                    repealDate = rep,
+                                                    confirmedByResearcher = conf
+                                                )
+                                            },
+                                            onSelectClassFilter = viewModel::setLegalSourceClassFilter,
+                                            onSelectTemporalFilter = viewModel::setLegalTemporalStatusFilter,
+                                            onRunLegalSearch = { q, backend ->
+                                                viewModel.searchTunisianLegalSources(q, backend)
+                                            },
+                                            onAcceptPassage = viewModel::acceptLegalPassage,
+                                            onRejectPassage = viewModel::rejectLegalPassage,
+                                            onClearPassageDecision = viewModel::clearLegalPassageDecision,
+                                            onRunLegalAnalysis = { q ->
+                                                viewModel.runTunisianLegalAnalysis(loadedProject, q)
                                             }
                                         )
 

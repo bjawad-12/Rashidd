@@ -21,6 +21,9 @@ import com.example.domain.model.GuideExtractionStatus
 import com.example.domain.model.GuideRuleCategory
 import com.example.domain.model.GuideScope
 import com.example.domain.model.ArabicTextNormalizer
+import com.example.domain.model.LegalAnalysisSession
+import com.example.domain.model.LegalSourceClass
+import com.example.domain.model.LegalTemporalStatus
 import com.example.domain.model.OutlineLevel
 import com.example.domain.model.OutlineNode
 import com.example.domain.model.OutlineNodeStatus
@@ -1428,9 +1431,205 @@ open class ResearchRepository(
             map["projectId"] = projectId
             map["sourceId"] = sourceId
             map["discoveryMethod"] = record.discoveryMethodEnum().name
+            record.legalSourceClassEnum()?.let { lsc ->
+                map["legalSourceClass"] = lsc.name
+                map["legalSourceClassConfirmed"] = record.legalSourceClassConfirmed
+            }
+            record.promulgationDate?.trim()?.takeIf { it.isNotEmpty() }?.let { map["promulgationDate"] = it.take(40) }
+            record.publicationDate?.trim()?.takeIf { it.isNotEmpty() }?.let { map["publicationDate"] = it.take(40) }
+            record.entryIntoForceDate?.trim()?.takeIf { it.isNotEmpty() }?.let { map["entryIntoForceDate"] = it.take(40) }
+            record.lastAmendedDate?.trim()?.takeIf { it.isNotEmpty() }?.let { map["lastAmendedDate"] = it.take(40) }
+            record.repealDate?.trim()?.takeIf { it.isNotEmpty() }?.let { map["repealDate"] = it.take(40) }
+            record.temporalStatus?.trim()?.takeIf { it.isNotEmpty() }?.let { ts ->
+                map["temporalStatus"] = LegalTemporalStatus.fromRaw(ts).name
+                map["temporalStatusSource"] = record.temporalStatusSource?.trim()?.takeIf { it.isNotEmpty() } ?: "manual"
+                map["temporalStatusConfirmed"] = record.temporalStatusConfirmed
+            }
             map["createdAt"] = FieldValue.serverTimestamp()
         }
         return map.filterValues { it != null }.mapValues { it.value!! }
+    }
+
+    // --- 5D. Prompt 5 Tunisian Legal Research Engine ---
+
+    open suspend fun assignLegalSourceClassification(
+        userId: String,
+        projectId: String,
+        sourceId: String,
+        legalSourceClass: LegalSourceClass?,
+        confirmedByResearcher: Boolean
+    ): Result<Unit> {
+        val path = "users/$userId/projects/$projectId/sources/$sourceId"
+        return try {
+            val uid = requireUserId(userId)
+            require(sourceId.isNotBlank())
+            val updates = mutableMapOf<String, Any>(
+                "legalSourceClassConfirmed" to (legalSourceClass != null && confirmedByResearcher),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            updates["legalSourceClass"] = legalSourceClass?.name ?: FieldValue.delete()
+            db.collection("users").document(uid)
+                .collection("projects").document(projectId)
+                .collection("sources").document(sourceId)
+                .update(updates)
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    open suspend fun updateLegalTemporalStatus(
+        userId: String,
+        projectId: String,
+        sourceId: String,
+        temporalStatus: LegalTemporalStatus,
+        promulgationDate: String? = null,
+        publicationDate: String? = null,
+        entryIntoForceDate: String? = null,
+        lastAmendedDate: String? = null,
+        repealDate: String? = null,
+        temporalStatusSource: String = "manual",
+        confirmedByResearcher: Boolean = true
+    ): Result<Unit> {
+        val path = "users/$userId/projects/$projectId/sources/$sourceId"
+        return try {
+            val uid = requireUserId(userId)
+            require(sourceId.isNotBlank())
+            val cleanSource = when (temporalStatusSource.trim().lowercase()) {
+                "manual", "extracted", "auto" -> temporalStatusSource.trim().lowercase()
+                else -> "manual"
+            }
+            val updates = mutableMapOf<String, Any>(
+                "temporalStatus" to temporalStatus.name,
+                "temporalStatusSource" to cleanSource,
+                "temporalStatusConfirmed" to confirmedByResearcher,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            updates["promulgationDate"] = promulgationDate?.trim()?.takeIf { it.isNotEmpty() }?.take(40) ?: FieldValue.delete()
+            updates["publicationDate"] = publicationDate?.trim()?.takeIf { it.isNotEmpty() }?.take(40) ?: FieldValue.delete()
+            updates["entryIntoForceDate"] = entryIntoForceDate?.trim()?.takeIf { it.isNotEmpty() }?.take(40) ?: FieldValue.delete()
+            updates["lastAmendedDate"] = lastAmendedDate?.trim()?.takeIf { it.isNotEmpty() }?.take(40) ?: FieldValue.delete()
+            updates["repealDate"] = repealDate?.trim()?.takeIf { it.isNotEmpty() }?.take(40) ?: FieldValue.delete()
+            db.collection("users").document(uid)
+                .collection("projects").document(projectId)
+                .collection("sources").document(sourceId)
+                .update(updates)
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    open fun observeLegalAnalyses(userId: String, projectId: String): Flow<List<LegalAnalysisSession>> {
+        if (userId.isBlank() || projectId.isBlank()) {
+            return flowOf(emptyList())
+        }
+        val path = "users/$userId/projects/$projectId/legal_analyses"
+        return safeSnapshotFlow(
+            uid = userId,
+            path = path,
+            opType = OperationType.LIST,
+            upstream = db.collection("users").document(userId)
+                .collection("projects").document(projectId)
+                .collection("legal_analyses")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        LegalAnalysisSession::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.createdAt?.seconds ?: 0L }
+                }
+        )
+    }
+
+    open suspend fun saveLegalAnalysis(
+        userId: String,
+        projectId: String,
+        session: LegalAnalysisSession
+    ): Result<String> {
+        val resolvedId = session.resolvedAnalysisId().ifBlank {
+            db.collection("users").document(userId)
+                .collection("projects").document(projectId)
+                .collection("legal_analyses").document().id
+        }
+        val path = "users/$userId/projects/$projectId/legal_analyses/$resolvedId"
+        return try {
+            val uid = requireUserId(userId)
+            val cleanQuestion = session.legalQuestion.trim().take(2000)
+            require(cleanQuestion.isNotEmpty()) { "السؤال القانوني لا يمكن أن يكون فارغاً." }
+
+            val ref = db.collection("users").document(uid)
+                .collection("projects").document(projectId)
+                .collection("legal_analyses").document(resolvedId)
+
+            val appliedPayload = session.appliedSources.take(40).map { a ->
+                mapOf(
+                    "passageId" to a.passageId.take(128),
+                    "sourceId" to a.sourceId.take(128),
+                    "documentTitle" to a.documentTitle.take(300),
+                    "pageNumber" to a.pageNumber.coerceAtLeast(1L),
+                    "sourceClass" to a.sourceClass.take(80),
+                    "temporalStatus" to a.temporalStatus.take(40),
+                    "relevance" to a.relevance.take(400)
+                )
+            }
+            val claimsPayload = session.claims.take(50).map { c ->
+                mapOf(
+                    "claimText" to c.claimText.take(1200),
+                    "statementKind" to c.statementKind.take(40),
+                    "passageIds" to c.passageIds.take(20).map { it.take(128) },
+                    "supportingPassageIds" to c.supportingPassageIds.take(20).map { it.take(128) },
+                    "conflictingPassageIds" to c.conflictingPassageIds.take(20).map { it.take(128) },
+                    "confidence" to c.confidence.take(20),
+                    "verificationStatus" to c.verificationStatus.take(30)
+                )
+            }
+            val uncertaintiesPayload = session.uncertainties.take(30).map { u ->
+                mapOf("issue" to u.issue.take(400), "reason" to u.reason.take(800))
+            }
+            val missingPayload = session.missingEvidence.take(30).map { m ->
+                mapOf("issue" to m.issue.take(400), "suggestion" to m.suggestion.take(800))
+            }
+
+            val payload = mutableMapOf<String, Any>(
+                "analysisId" to resolvedId,
+                "userId" to uid,
+                "projectId" to projectId,
+                "legalQuestion" to cleanQuestion,
+                "appliedSources" to appliedPayload,
+                "analysisNarrative" to session.analysisNarrative.take(30000),
+                "claims" to claimsPayload,
+                "uncertainties" to uncertaintiesPayload,
+                "missingEvidence" to missingPayload,
+                "acceptedPassageIds" to session.acceptedPassageIds.distinct().take(100),
+                "rejectedPassageIds" to session.rejectedPassageIds.distinct().take(100),
+                "hasSufficientEvidence" to session.hasSufficientEvidence,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            session.sourceClassFilter?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                payload["sourceClassFilter"] = it.take(80)
+            }
+            session.temporalStatusFilter?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                payload["temporalStatusFilter"] = it.take(40)
+            }
+
+            ref.set(payload).await()
+            Result.success(resolvedId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
     }
 
     // --- 6. Supervisor Notes ---
@@ -2077,7 +2276,8 @@ open class ResearchRepository(
             "supervisor_notes",
             "university_guides",
             "ai_logs",
-            "retrieval_sessions"
+            "retrieval_sessions",
+            "legal_analyses"
         )
 
         fun countWords(text: String): Long {
