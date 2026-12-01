@@ -1,8 +1,12 @@
 package com.example.data.ai
 
 import android.util.Log
+import com.example.domain.model.AcademicIssueType
+import com.example.domain.model.AcademicReviewEngine
 import com.example.domain.model.AiAssistanceMode
 import com.example.domain.model.ArabicTextNormalizer
+import com.example.domain.model.BibliographyResult
+import com.example.domain.model.CitationStyle
 import com.example.domain.model.ComparativeAnalysisOutput
 import com.example.domain.model.ComparativePoint
 import com.example.domain.model.ComparativeResearchEngine
@@ -10,7 +14,9 @@ import com.example.domain.model.ComparativeTermMapping
 import com.example.domain.model.DisciplineCategory
 import com.example.domain.model.DocumentSection
 import com.example.domain.model.ExtractedGuidePage
+import com.example.domain.model.ExtractedGuideRule
 import com.example.domain.model.ExtractedRuleCategory
+import com.example.domain.model.FootnoteRecord
 import com.example.domain.model.GapAnalysisResult
 import com.example.domain.model.HeritageNumberingSystem
 import com.example.domain.model.IslamicAnalysisSession
@@ -39,6 +45,8 @@ import com.example.domain.model.LegalTemporalStatus
 import com.example.domain.model.LegalUncertainty
 import com.example.domain.model.LegalVerificationLevel
 import com.example.domain.model.MadhhabPositionEntry
+import com.example.domain.model.MethodologyProfile
+import com.example.domain.model.OutlineNode
 import com.example.domain.model.PreviousStudiesEngine
 import com.example.domain.model.PreviousStudyRecord
 import com.example.domain.model.RawLanguageSuggestionCandidate
@@ -46,12 +54,16 @@ import com.example.domain.model.ResearchGapHypothesis
 import com.example.domain.model.ResearchProject
 import com.example.domain.model.RetrievalClaim
 import com.example.domain.model.RetrievalQuotation
+import com.example.domain.model.ReviewDimension
 import com.example.domain.model.ReviewScope
 import com.example.domain.model.ReviewSeverity
 import com.example.domain.model.RuleConfidence
 import com.example.domain.model.SourceCategory
 import com.example.domain.model.SourcePassage
+import com.example.domain.model.SourceRecord
 import com.example.domain.model.TunisianLegalEngine
+import com.example.domain.model.UniversityGuideRule
+import com.example.domain.model.toMethodologyProfile
 import com.google.firebase.Firebase
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Schema
@@ -237,6 +249,22 @@ interface RasheedAiService {
         targetSentenceIndex: Int = 0,
         requestedInstruction: String? = null
     ): Result<LanguageReviewOutput> = Result.failure(UnsupportedOperationException("Language and style review is not configured."))
+
+    suspend fun reviewAcademicDimension(
+        project: ResearchProject,
+        dimension: ReviewDimension,
+        scope: ReviewScope,
+        sections: List<DocumentSection>,
+        targetSectionId: String? = null,
+        profile: MethodologyProfile = project.toMethodologyProfile(),
+        outlineNodes: List<OutlineNode> = emptyList(),
+        footnotes: List<FootnoteRecord> = emptyList(),
+        passages: List<SourcePassage> = emptyList(),
+        sources: List<SourceRecord> = emptyList(),
+        bibliography: BibliographyResult = BibliographyResult(emptyList(), CitationStyle.FOOTNOTE_CLASSIC),
+        extractedRules: List<ExtractedGuideRule> = emptyList(),
+        legacyGuideRules: List<UniversityGuideRule> = emptyList()
+    ): Result<LanguageReviewOutput> = Result.failure(UnsupportedOperationException("Academic review Part B is not configured."))
 }
 
 class FirebaseRasheedAiService internal constructor(
@@ -253,6 +281,7 @@ class FirebaseRasheedAiService internal constructor(
     private val gapAnalysisInvoker: (suspend (String) -> String?)? = null,
     private val comparativeAnalysisInvoker: (suspend (String) -> String?)? = null,
     private val languageReviewInvoker: (suspend (String) -> String?)? = null,
+    private val academicReviewInvoker: (suspend (String) -> String?)? = null,
     private val requestTimeoutMs: Long = REQUEST_TIMEOUT_MS,
     private val retryBackoffMs: List<Long> = RETRY_BACKOFF_MS,
     private val delayFn: suspend (Long) -> Unit = { delay(it) }
@@ -272,6 +301,7 @@ class FirebaseRasheedAiService internal constructor(
         gapAnalysisInvoker = null,
         comparativeAnalysisInvoker = null,
         languageReviewInvoker = null,
+        academicReviewInvoker = null,
         requestTimeoutMs = REQUEST_TIMEOUT_MS,
         retryBackoffMs = RETRY_BACKOFF_MS,
         delayFn = { delay(it) }
@@ -832,6 +862,52 @@ class FirebaseRasheedAiService internal constructor(
                 responseMimeType = "application/json"
                 responseSchema = languageReviewSchema
                 temperature = 0.15f
+            },
+            systemInstruction = content {
+                text(RASHEED_SYSTEM_INSTRUCTION)
+            }
+        )
+    }
+
+    private val academicReviewSchema = Schema.obj(
+        properties = mapOf(
+            "suggestions" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "sectionId" to Schema.string(description = "معرف المقطع الذي وردت فيه الملاحظة"),
+                        "paragraphIndex" to Schema.integer(description = "رقم الفقرة الصفري داخل المقطع"),
+                        "originalText" to Schema.string(description = "النص أو الموضع الأصلي المستهدف بالمراجعة"),
+                        "proposedText" to Schema.string(description = "التوجيه العلمي أو الصياغة البديلة المقترحة"),
+                        "issueType" to Schema.enumeration(
+                            values = AcademicIssueType.entries.map { it.name },
+                            description = "تصنيف الملاحظة ضمن الجزء ب فقط"
+                        ),
+                        "explanation" to Schema.string(description = "تعليل عربي موجز ومسنود بالأدلة أو الملف المنهجي"),
+                        "severity" to Schema.enumeration(
+                            values = ReviewSeverity.entries.map { it.name },
+                            description = "درجة الأهمية: MINOR أو MODERATE أو MAJOR"
+                        ),
+                        "linkedFootnoteId" to Schema.string(description = "معرف الهامش المرتبط عند الفحص العلمي أو الدليل"),
+                        "linkedPassageId" to Schema.string(description = "معرف المقطع المصدري الذي يثبت الملاحظة"),
+                        "linkedGuideRuleId" to Schema.string(description = "معرف قاعدة الدليل الجامعي عند فحص المطابقة"),
+                        "targetOutlineNodeId" to Schema.string(description = "معرف عنصر الخطة عند الفحص الهيكلي")
+                    ),
+                    optionalProperties = listOf(
+                        "linkedFootnoteId", "linkedPassageId", "linkedGuideRuleId", "targetOutlineNodeId"
+                    )
+                ),
+                description = "قائمة ملاحظات المراجعة الأكاديمية المتخصصة (الجزء ب)"
+            )
+        )
+    )
+
+    private val academicReviewModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = MODEL_NAME,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = academicReviewSchema
+                temperature = 0.2f
             },
             systemInstruction = content {
                 text(RASHEED_SYSTEM_INSTRUCTION)
@@ -2549,6 +2625,119 @@ class FirebaseRasheedAiService internal constructor(
                 sections = activeSections,
                 candidates = rawCandidates,
                 requestedInstruction = requestedInstruction
+            )
+        }
+    }
+
+    override suspend fun reviewAcademicDimension(
+        project: ResearchProject,
+        dimension: ReviewDimension,
+        scope: ReviewScope,
+        sections: List<DocumentSection>,
+        targetSectionId: String?,
+        profile: MethodologyProfile,
+        outlineNodes: List<OutlineNode>,
+        footnotes: List<FootnoteRecord>,
+        passages: List<SourcePassage>,
+        sources: List<SourceRecord>,
+        bibliography: BibliographyResult,
+        extractedRules: List<ExtractedGuideRule>,
+        legacyGuideRules: List<UniversityGuideRule>
+    ): Result<LanguageReviewOutput> {
+        if (!dimension.isPartB) {
+            return reviewLanguageAndStyle(
+                project = project,
+                scope = scope,
+                sections = sections,
+                targetSectionId = targetSectionId
+            )
+        }
+
+        val allowedIssues = AcademicIssueType.forDimension(dimension).joinToString("، ") { it.name }
+        val sectionsText = sections.joinToString("\n\n") { sec ->
+            "=== [SECTION_ID: ${sec.id}] ${sec.title} (outlineNodeId=${sec.outlineNodeId.orEmpty()}) ===\n${sec.content.take(4000)}"
+        }
+        val extraContext = when (dimension) {
+            ReviewDimension.METHODOLOGY -> """
+                المنهج الرئيسي المعلن: ${profile.primaryMethodology}
+                المناهج المساعدة: ${profile.secondaryMethodologies.joinToString("، ")}
+                التخصص: ${profile.disciplineEnum().labelAr} | النظام/المذهب: ${profile.legalSystemOrMadhhab.orEmpty()}
+            """.trimIndent()
+            ReviewDimension.SCIENCE -> """
+                الهوامش المسجلة (${footnotes.size}): ${footnotes.take(15).joinToString(" | ") { "${it.resolvedFootnoteId()}->src=${it.sourceId.orEmpty()}(ص${it.citedPage ?: 0})" }}
+                المقاطع المصدرية المتاحة (${passages.size}): ${passages.take(12).joinToString(" | ") { "${it.resolvedPassageId()}[${it.documentTitle}]: ${it.text.take(120)}" }}
+                قاعدة صارمة: يُمنع إعلان خطأ العزو دون تحديد linkedPassageId متاح، وإذا غاب النص استخدم UNVERIFIED_AGAINST_SOURCE.
+            """.trimIndent()
+            ReviewDimension.TERMINOLOGY -> """
+                التخصص المنهجي: ${profile.disciplineEnum().labelAr}
+                المصطلحات المركزية المعتمدة: ${profile.centralTerms.joinToString(" | ") { "${it.canonicalTerm} (متباينات: ${it.conflictingVariants.joinToString("،")})" }}
+                المصادر المعتمدة: ${sources.take(10).joinToString("، ") { it.title }}
+                قاعدة صارمة: لا تخطّئ أي مصطلح إلا بالإحالة إلى المصطلحات المركزية أو مصدر معتمد.
+            """.trimIndent()
+            ReviewDimension.STRUCTURE -> """
+                عناصر الخطة العلمية (${outlineNodes.size}): ${outlineNodes.joinToString(" | ") { "${it.id}:${it.levelEnum().labelAr}:${it.title}" }}
+                قاعدة صارمة: المراجعة استشارية فقط ولا تعدّل الخطة أو المتن.
+            """.trimIndent()
+            ReviewDimension.GUIDE_COMPLIANCE -> """
+                قواعد الدليل المستخرجة (${extractedRules.size}): ${extractedRules.joinToString(" | ") { "${it.id}[${it.researcherApproval}/${it.confidence}/${it.category}]: ${it.ruleText.take(120)}" }}
+                قاعدة صارمة: أي قاعدة غير معتمدة أو منخفضة الثقة تُوسَم بـ GUIDE_RULE_UNVERIFIED ولا تُعدّ مخالفة.
+            """.trimIndent()
+            else -> ""
+        }
+
+        val prompt = """
+            المراجعة الأكاديمية المتخصصة — الجزء ب (البُعد: ${dimension.labelAr})
+            المشروع: ${project.title} | النطاق: ${scope.labelAr}
+            $extraContext
+
+            المقاطع المستهدفة:
+            $sectionsText
+
+            الفئات المسموح بها لهذا البُعد فقط:
+            $allowedIssues
+        """.trimIndent()
+
+        return executeWithResilience(tag = "Academic review (${dimension.name}/${scope.name})") {
+            val rawJson = if (academicReviewInvoker != null) {
+                academicReviewInvoker.invoke(prompt)
+            } else {
+                academicReviewModel.generateContent(prompt).text
+            } ?: throw IllegalStateException("أعاد النموذج استجابة فارغة.")
+
+            val json = JSONObject(rawJson)
+            val arr = json.optJSONArray("suggestions")
+            val rawCandidates = buildList {
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        add(
+                            RawLanguageSuggestionCandidate(
+                                sectionId = obj.optString("sectionId").trim(),
+                                paragraphIndex = obj.optInt("paragraphIndex", 0),
+                                originalText = obj.optString("originalText"),
+                                proposedText = obj.optString("proposedText"),
+                                issueTypeRaw = obj.optString("issueType"),
+                                explanation = obj.optString("explanation"),
+                                severityRaw = obj.optString("severity"),
+                                linkedFootnoteId = obj.optString("linkedFootnoteId").takeIf { it.isNotBlank() },
+                                linkedPassageId = obj.optString("linkedPassageId").takeIf { it.isNotBlank() },
+                                linkedGuideRuleId = obj.optString("linkedGuideRuleId").takeIf { it.isNotBlank() },
+                                targetOutlineNodeId = obj.optString("targetOutlineNodeId").takeIf { it.isNotBlank() }
+                            )
+                        )
+                    }
+                }
+            }
+            AcademicReviewEngine.sanitizeAiCandidatesForDimension(
+                project = project,
+                dimension = dimension,
+                scope = scope,
+                sections = sections,
+                candidates = rawCandidates,
+                passages = passages,
+                footnotes = footnotes,
+                extractedRules = extractedRules,
+                legacyRules = legacyGuideRules
             )
         }
     }

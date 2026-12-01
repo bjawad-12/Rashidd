@@ -553,12 +553,58 @@ service cloud.firestore {
       return val in ['SENTENCE', 'PARAGRAPH', 'SECTION', 'CHAPTER', 'FULL_RESEARCH'];
     }
 
+    function isValidReviewDimension(val) {
+      return val in ['LANGUAGE', 'STYLE', 'METHODOLOGY', 'SCIENCE', 'TERMINOLOGY', 'STRUCTURE', 'GUIDE_COMPLIANCE'];
+    }
+
     function isValidLanguageIssueType(val) {
       return val in [
         'GRAMMAR', 'MORPHOLOGY', 'SPELLING', 'PUNCTUATION', 'SENTENCE_STRUCTURE',
         'CLARITY', 'WORDINESS', 'REPETITION', 'TRANSITION', 'COHESION',
         'LITERAL_TRANSLATION', 'ARTIFICIAL_CONSTRUCTION', 'GENERIC_AI_STYLE'
       ];
+    }
+
+    function isValidMethodologyIssueType(val) {
+      return val in ['METHOD_MISSING', 'METHOD_CONTRADICTION', 'METHOD_UNDERUSED', 'METHOD_OVERAPPLIED'];
+    }
+
+    function isValidScienceIssueType(val) {
+      return val in [
+        'UNSUPPORTED_CLAIM', 'INTERNAL_CONTRADICTION', 'CIRCULAR_REASONING',
+        'OVERGENERALIZATION', 'POSSIBLE_MISATTRIBUTION', 'UNVERIFIED_AGAINST_SOURCE'
+      ];
+    }
+
+    function isValidTerminologyIssueType(val) {
+      return val in ['TERM_INCONSISTENCY', 'TERM_IMPRECISION', 'DISCIPLINE_MISMATCH', 'TERM_PROJECTION'];
+    }
+
+    function isValidStructureIssueType(val) {
+      return val in [
+        'HEADING_CONTENT_MISMATCH', 'CHAPTER_REDUNDANCY', 'UNBALANCED_STRUCTURE',
+        'BROKEN_PROGRESSION', 'MISSING_TRANSITION', 'OUTLINE_DRIFT'
+      ];
+    }
+
+    function isValidGuideIssueType(val) {
+      return val in [
+        'GUIDE_REQUIRED_SECTION_MISSING', 'GUIDE_PAGE_LIMIT_EXCEEDED',
+        'GUIDE_HEADING_FORMAT', 'GUIDE_FOOTNOTE_FORMAT', 'GUIDE_BIBLIOGRAPHY_FORMAT',
+        'GUIDE_RULE_UNVERIFIED'
+      ];
+    }
+
+    function isValidReviewIssueTypeForDimension(data) {
+      return (!('dimension' in data) && isValidLanguageIssueType(data.issueType)) ||
+             (('dimension' in data) && isValidReviewDimension(data.dimension) && (
+               (data.dimension in ['LANGUAGE', 'STYLE'] && isValidLanguageIssueType(data.issueType)) ||
+               (data.dimension == 'METHODOLOGY' && isValidMethodologyIssueType(data.issueType)) ||
+               (data.dimension == 'SCIENCE' && isValidScienceIssueType(data.issueType)) ||
+               (data.dimension == 'TERMINOLOGY' && isValidTerminologyIssueType(data.issueType)) ||
+               (data.dimension == 'STRUCTURE' && isValidStructureIssueType(data.issueType)) ||
+               (data.dimension == 'GUIDE_COMPLIANCE' && isValidGuideIssueType(data.issueType))
+             ));
     }
 
     function isValidReviewTargetRef(ref) {
@@ -578,17 +624,24 @@ service cloud.firestore {
              data.projectId is string && data.projectId == projectId &&
              data.suggestionId is string && data.suggestionId == suggestionId &&
              data.sessionId is string && isValidId(data.sessionId) &&
+             (!('dimension' in data) || (data.dimension is string && isValidReviewDimension(data.dimension))) &&
              data.scope is string && isValidReviewScope(data.scope) &&
              isValidReviewTargetRef(data.targetRef) &&
              data.passageId is string && data.passageId.size() >= 1 && data.passageId.size() <= 160 &&
              data.originalText is string && data.originalText.size() >= 1 && data.originalText.size() <= 20000 &&
              data.proposedText is string && data.proposedText.size() >= 1 && data.proposedText.size() <= 20000 &&
-             data.issueType is string && isValidLanguageIssueType(data.issueType) &&
+             data.issueType is string && isValidReviewIssueTypeForDimension(data) &&
              data.explanation is string && data.explanation.size() >= 1 && data.explanation.size() <= 1000 &&
              data.severity is string && data.severity in ['MINOR', 'MODERATE', 'MAJOR'] &&
              data.status is string && data.status in ['PENDING', 'ACCEPTED', 'REJECTED', 'EDITED'] &&
              (!('researcherEditedText' in data) || (data.researcherEditedText is string && data.researcherEditedText.size() >= 1 && data.researcherEditedText.size() <= 20000)) &&
              (data.status != 'EDITED' || ('researcherEditedText' in data && data.researcherEditedText is string && data.researcherEditedText.size() >= 1)) &&
+             validOptString(data, 'linkedFootnoteId', 128) &&
+             validOptString(data, 'linkedPassageId', 160) &&
+             validOptString(data, 'linkedGuideRuleId', 128) &&
+             validOptString(data, 'targetOutlineNodeId', 128) &&
+             validOptString(data, 'appliedRevisionId', 128) &&
+             validOptString(data, 'appliedDecisionLogId', 128) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time &&
              (!('reviewedAt' in data) || (data.reviewedAt is timestamp && data.reviewedAt <= request.time));
@@ -598,6 +651,7 @@ service cloud.firestore {
       return data.userId is string && data.userId == userId &&
              data.projectId is string && data.projectId == projectId &&
              data.sessionId is string && data.sessionId == sessionId &&
+             (!('dimension' in data) || (data.dimension is string && isValidReviewDimension(data.dimension))) &&
              data.scope is string && isValidReviewScope(data.scope) &&
              isValidReviewTargetRef(data.targetRef) &&
              data.language is string && data.language == 'AR' &&
@@ -1496,7 +1550,7 @@ service cloud.firestore {
           allow delete: if isOwner(userId) && isValidId(comparisonId);
         }
 
-        // 15. Academic Language & Style Review Suggestions (Prompt 8a - Part A)
+        // 15. Academic Review Suggestions (Prompt 8a Part A & Prompt 8b Part B)
         match /review_suggestions/{suggestionId} {
           allow get: if isOwner(userId) && isValidId(suggestionId);
           allow list: if isOwner(userId);
@@ -1514,9 +1568,11 @@ service cloud.firestore {
                            ]) &&
                            incoming().keys().hasOnly([
                              'suggestionId', 'userId', 'projectId', 'sessionId',
-                             'scope', 'targetRef', 'passageId', 'originalText',
+                             'dimension', 'scope', 'targetRef', 'passageId', 'originalText',
                              'proposedText', 'issueType', 'explanation', 'severity',
-                             'status', 'createdAt', 'updatedAt'
+                             'status', 'linkedFootnoteId', 'linkedPassageId',
+                             'linkedGuideRuleId', 'targetOutlineNodeId',
+                             'createdAt', 'updatedAt'
                            ]) &&
                            isValidReviewSuggestion(incoming(), userId, projectId, suggestionId);
 
@@ -1528,6 +1584,7 @@ service cloud.firestore {
                            incoming().projectId == existing().projectId &&
                            incoming().suggestionId == existing().suggestionId &&
                            incoming().sessionId == existing().sessionId &&
+                           (!('dimension' in existing()) || incoming().dimension == existing().dimension) &&
                            incoming().scope == existing().scope &&
                            incoming().targetRef == existing().targetRef &&
                            incoming().passageId == existing().passageId &&
@@ -1538,14 +1595,31 @@ service cloud.firestore {
                            incoming().severity == existing().severity &&
                            incoming().createdAt == existing().createdAt &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
-                             'status', 'researcherEditedText', 'reviewedAt', 'updatedAt'
+                             'status', 'researcherEditedText',
+                             'appliedRevisionId', 'appliedDecisionLogId',
+                             'reviewedAt', 'updatedAt'
                            ]) &&
-                           (incoming().status == 'PENDING' || ('reviewedAt' in incoming() && incoming().reviewedAt is timestamp));
+                           (incoming().status == 'PENDING' || ('reviewedAt' in incoming() && incoming().reviewedAt is timestamp)) &&
+                           (
+                             incoming().status != 'ACCEPTED' ||
+                             (
+                               ('appliedRevisionId' in incoming()) &&
+                               incoming().appliedRevisionId is string &&
+                               isValidId(incoming().appliedRevisionId) &&
+                               existsAfter(/databases/$(database)/documents/users/$(userId)/projects/$(projectId)/revisions/$(incoming().appliedRevisionId))
+                             ) ||
+                             (
+                               ('appliedDecisionLogId' in incoming()) &&
+                               incoming().appliedDecisionLogId is string &&
+                               isValidId(incoming().appliedDecisionLogId) &&
+                               existsAfter(/databases/$(database)/documents/users/$(userId)/projects/$(projectId)/ai_logs/$(incoming().appliedDecisionLogId))
+                             )
+                           );
 
           allow delete: if isOwner(userId) && isValidId(suggestionId);
         }
 
-        // 16. Academic Language & Style Review Sessions (Prompt 8a - Immutable once completed)
+        // 16. Academic Review Sessions (Prompt 8a Part A & Prompt 8b Part B - Immutable once completed)
         match /review_sessions/{sessionId} {
           allow get: if isOwner(userId) && isValidId(sessionId);
           allow list: if isOwner(userId);
@@ -1561,7 +1635,7 @@ service cloud.firestore {
                              'startedAt', 'aiInvoked'
                            ]) &&
                            incoming().keys().hasOnly([
-                             'sessionId', 'userId', 'projectId', 'scope',
+                             'sessionId', 'userId', 'projectId', 'dimension', 'scope',
                              'targetRef', 'language', 'suggestionsGenerated',
                              'suggestionsAccepted', 'suggestionsRejected',
                              'startedAt', 'completedAt', 'aiInvoked'
@@ -1576,6 +1650,7 @@ service cloud.firestore {
                            incoming().userId == existing().userId &&
                            incoming().projectId == existing().projectId &&
                            incoming().sessionId == existing().sessionId &&
+                           (!('dimension' in existing()) || incoming().dimension == existing().dimension) &&
                            incoming().scope == existing().scope &&
                            incoming().targetRef == existing().targetRef &&
                            incoming().language == existing().language &&

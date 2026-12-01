@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,7 +23,9 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Spellcheck
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -36,8 +37,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -51,7 +54,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.domain.model.AcademicIssueType
 import com.example.domain.model.DocumentSection
+import com.example.domain.model.ExtractedGuideRule
+import com.example.domain.model.FootnoteRecord
 import com.example.domain.model.LanguageIssueType
 import com.example.domain.model.LanguageReviewOutput
 import com.example.domain.model.LanguageStyleReviewEngine
@@ -59,11 +65,15 @@ import com.example.domain.model.OutOfScopeNotice
 import com.example.domain.model.OutlineLevel
 import com.example.domain.model.OutlineNode
 import com.example.domain.model.ResearchProject
+import com.example.domain.model.ReviewDimension
 import com.example.domain.model.ReviewScope
 import com.example.domain.model.ReviewSession
 import com.example.domain.model.ReviewSeverity
 import com.example.domain.model.ReviewSuggestion
+import com.example.domain.model.RuleApprovalStatus
+import com.example.domain.model.SourcePassage
 import com.example.domain.model.SuggestionStatus
+import com.example.domain.model.UniversityGuideRule
 import com.example.ui.state.AiActionState
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -92,7 +102,23 @@ fun LanguageReviewModule(
     onConfirmEditSuggestion: (ReviewSuggestion, DocumentSection, String) -> Unit,
     onRejectSuggestion: (ReviewSuggestion) -> Unit,
     onCompleteSession: (ReviewSession) -> Unit,
-    onOpenEditor: () -> Unit
+    onOpenEditor: () -> Unit,
+    selectedDimension: ReviewDimension = ReviewDimension.LANGUAGE,
+    academicReviewState: AiActionState<LanguageReviewOutput> = AiActionState.Idle,
+    footnotes: List<FootnoteRecord> = emptyList(),
+    passages: List<SourcePassage> = emptyList(),
+    extractedGuideRules: List<ExtractedGuideRule> = emptyList(),
+    legacyGuideRules: List<UniversityGuideRule> = emptyList(),
+    onSelectDimension: (ReviewDimension) -> Unit = {},
+    onRunMethodologyReview: (sectionId: String, scope: ReviewScope, useAiModel: Boolean) -> Unit = { _, _, _ -> },
+    onRunScientificReview: (sectionId: String, scope: ReviewScope, useAiModel: Boolean) -> Unit = { _, _, _ -> },
+    onRunTerminologyReview: (sectionId: String, scope: ReviewScope, useAiModel: Boolean) -> Unit = { _, _, _ -> },
+    onRunStructuralReview: (scope: ReviewScope, targetSectionId: String?, useAiModel: Boolean) -> Unit = { _, _, _ -> },
+    onRunGuideComplianceReview: (scope: ReviewScope, useAiModel: Boolean) -> Unit = { _, _ -> },
+    onAcceptAdvisorySuggestion: (ReviewSuggestion, String?) -> Unit = { _, _ -> },
+    onOpenFootnotes: () -> Unit = {},
+    onOpenSources: () -> Unit = {},
+    onOpenUniversityGuide: () -> Unit = {}
 ) {
     var selectedSectionId by remember(sections) {
         mutableStateOf(sections.firstOrNull()?.id)
@@ -106,7 +132,7 @@ fun LanguageReviewModule(
     var selectedParagraphIndex by remember { mutableIntStateOf(0) }
     var selectedSentenceIndex by remember { mutableIntStateOf(0) }
     var useAiModel by remember { mutableStateOf(false) }
-    var issueFilter by remember { mutableStateOf<LanguageIssueType?>(null) }
+    var issueFilterKey by remember(selectedDimension) { mutableStateOf<String?>(null) }
 
     var pendingAcceptDialogSuggestion by remember { mutableStateOf<ReviewSuggestion?>(null) }
     var pendingEditDialogSuggestion by remember { mutableStateOf<ReviewSuggestion?>(null) }
@@ -118,6 +144,21 @@ fun LanguageReviewModule(
             sec.id to sec.copy(content = currentText)
         }
     }
+    val footnotesById = remember(footnotes) {
+        footnotes.associateBy { it.resolvedFootnoteId() }
+    }
+    val passagesById = remember(passages) {
+        passages.associateBy { it.resolvedPassageId() }
+    }
+    val extractedRulesById = remember(extractedGuideRules) {
+        extractedGuideRules.associateBy { it.id }
+    }
+    val legacyRulesById = remember(legacyGuideRules) {
+        legacyGuideRules.associateBy { it.id }
+    }
+    val outlineNodesById = remember(outlineNodes) {
+        outlineNodes.associateBy { it.id }
+    }
 
     val activeSection = selectedSectionId?.let { sectionsById[it] } ?: sections.firstOrNull()
     val paragraphsInSection = remember(activeSection?.id, activeSection?.content) {
@@ -128,23 +169,35 @@ fun LanguageReviewModule(
         activeParagraph?.let { LanguageStyleReviewEngine.splitSentences(it) }.orEmpty()
     }
 
-    // Mandatory Confirmation Dialog before mutating manuscript on Accept
+    val activeActionState = if (selectedDimension.isPartB) academicReviewState else reviewState
+
+    // Mandatory Confirmation Dialog on Accept
     pendingAcceptDialogSuggestion?.let { sug ->
+        val isPartB = sug.dimensionEnum().isPartB
         val targetSec = sectionsById[sug.targetRef.sectionId] ?: activeSection
         AlertDialog(
             onDismissRequest = { pendingAcceptDialogSuggestion = null },
-            title = { Text("تأكيد اعتماد المقترح اللغوي") },
+            title = {
+                Text(
+                    if (isPartB) "توثيق اعتماد الملاحظة الاستشارية"
+                    else "تأكيد اعتماد المقترح اللغوي"
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "التصنيف: ${sug.issueTypeEnum().labelAr} (${sug.severityEnum().labelAr})",
+                        text = "التصنيف: ${sug.resolvedIssueLabelAr()} (${sug.severityEnum().labelAr})",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
-                    Text("النص الأصلي: «${sug.originalText}»", style = MaterialTheme.typography.bodySmall)
-                    Text("الصياغة المقترحة: «${sug.proposedText}»", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                    Text("الموضع / النص المرصود: «${sug.originalText}»", style = MaterialTheme.typography.bodySmall)
+                    Text("التوصية المقترحة: «${sug.proposedText}»", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
                     Text(
-                        text = "تنبيه: عند التأكيد، سيُحدَّث المقطع في المتن مع حفظ النسخة السابقة تلقائياً في سجل الإصدارات.",
+                        text = if (isPartB) {
+                            "تنبيه: هذا المقترح استشاري؛ لن يُعدَّل المتن أو الخطة أو الدليل تلقائياً، وسيُوثَّق قرارك في سجل القرارات العلمية (ai_logs) لتنفذ التعديل يدوياً متى شئت."
+                        } else {
+                            "تنبيه: عند التأكيد، سيُحدَّث المقطع في المتن مع حفظ النسخة السابقة تلقائياً في سجل الإصدارات."
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -153,15 +206,17 @@ fun LanguageReviewModule(
             confirmButton = {
                 Button(
                     onClick = {
-                        if (targetSec != null) {
+                        if (isPartB) {
+                            onAcceptAdvisorySuggestion(sug, null)
+                        } else if (targetSec != null) {
                             onConfirmAcceptSuggestion(sug, targetSec)
                         }
                         pendingAcceptDialogSuggestion = null
                     },
-                    enabled = targetSec != null,
+                    enabled = isPartB || targetSec != null,
                     modifier = Modifier.testTag("confirm_accept_suggestion_btn")
                 ) {
-                    Text("تأكيد وتطبيق في المتن")
+                    Text(if (isPartB) "تأكيد وتوثيق القرار" else "تأكيد وتطبيق في المتن")
                 }
             },
             dismissButton = {
@@ -172,8 +227,9 @@ fun LanguageReviewModule(
         )
     }
 
-    // Edit + Confirmation Dialog before mutating manuscript
+    // Edit + Confirmation Dialog
     pendingEditDialogSuggestion?.let { sug ->
+        val isPartB = sug.dimensionEnum().isPartB
         val targetSec = sectionsById[sug.targetRef.sectionId] ?: activeSection
         AlertDialog(
             onDismissRequest = { pendingEditDialogSuggestion = null },
@@ -189,7 +245,11 @@ fun LanguageReviewModule(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Text(
-                        text = "سيُحفظ هذا التعديل في المتن وتُسجَّل النسخة السابقة في سجل الإصدارات بصفة (تعديل بمقترح ذكي).",
+                        text = if (isPartB) {
+                            "ستُحفظ صياغتك المعدّلة في سجل القرارات (ai_logs) دون تعديل تلقائي للمتن أو الخطة أو المصطلحات."
+                        } else {
+                            "سيُحفظ هذا التعديل في المتن وتُسجَّل النسخة السابقة في سجل الإصدارات بصفة (تعديل بمقترح ذكي)."
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -198,14 +258,18 @@ fun LanguageReviewModule(
             confirmButton = {
                 Button(
                     onClick = {
-                        if (targetSec != null && editedDraftText.isNotBlank()) {
-                            onConfirmEditSuggestion(sug, targetSec, editedDraftText)
+                        if (editedDraftText.isNotBlank()) {
+                            if (isPartB) {
+                                onAcceptAdvisorySuggestion(sug, editedDraftText)
+                            } else if (targetSec != null) {
+                                onConfirmEditSuggestion(sug, targetSec, editedDraftText)
+                            }
                         }
                         pendingEditDialogSuggestion = null
                     },
-                    enabled = targetSec != null && editedDraftText.isNotBlank()
+                    enabled = editedDraftText.isNotBlank() && (isPartB || targetSec != null)
                 ) {
-                    Text("حفظ وتطبيق الصياغة")
+                    Text(if (isPartB) "حفظ القرار المعدّل" else "حفظ وتطبيق الصياغة")
                 }
             },
             dismissButton = {
@@ -216,12 +280,21 @@ fun LanguageReviewModule(
         )
     }
 
-    val filteredSuggestions = remember(suggestions, issueFilter) {
-        if (issueFilter == null) suggestions
-        else suggestions.filter { it.issueTypeEnum() == issueFilter }
+    val dimensionSuggestions = remember(suggestions, selectedDimension) {
+        suggestions.filter { it.dimensionEnum() == selectedDimension }
+    }
+    val filteredSuggestions = remember(dimensionSuggestions, issueFilterKey) {
+        if (issueFilterKey == null) dimensionSuggestions
+        else dimensionSuggestions.filter { it.issueType.equals(issueFilterKey, ignoreCase = true) }
     }
     val groupedByIssue = remember(filteredSuggestions) {
-        filteredSuggestions.groupBy { it.issueTypeEnum() }
+        filteredSuggestions.groupBy { it.issueType }
+    }
+    val dimensionSessions = remember(sessions, selectedDimension) {
+        sessions.filter { sess ->
+            val dim = sess.dimensionEnum()
+            if (!selectedDimension.isPartB) !dim.isPartB else dim == selectedDimension
+        }
     }
 
     LazyColumn(
@@ -230,7 +303,55 @@ fun LanguageReviewModule(
         verticalArrangement = Arrangement.spacedBy(14.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Header & Controls Card
+        // 7-Dimension Tabs Header
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+                modifier = Modifier.widthIn(max = 920.dp).fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(top = 12.dp)) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Spellcheck,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "منظومة المراجعة الأكاديمية الشاملة (الباب 8 — الجزء أ والجزء ب)",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    ScrollableTabRow(
+                        selectedTabIndex = ReviewDimension.entries.indexOf(selectedDimension),
+                        edgePadding = 12.dp,
+                        modifier = Modifier.padding(top = 8.dp)
+                    ) {
+                        ReviewDimension.entries.forEach { dim ->
+                            val count = suggestions.count { it.dimensionEnum() == dim }
+                            Tab(
+                                selected = selectedDimension == dim,
+                                onClick = { onSelectDimension(dim) },
+                                text = {
+                                    Text(
+                                        text = if (count > 0) "${dim.labelAr} ($count)" else dim.labelAr,
+                                        maxLines = 1
+                                    )
+                                },
+                                modifier = Modifier.testTag("dimension_tab_${dim.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Active Dimension Controls Card
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -241,24 +362,8 @@ fun LanguageReviewModule(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Spellcheck,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = "المراجعة الأكاديمية: اللغة والأسلوب (الباب 8 — الجزء أ)",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
                     Text(
-                        text = LanguageStyleReviewEngine.disciplineRegisterSummaryAr(project.disciplineEnum()) +
-                            " • نطاق التحليل يشمل النحو، الصرف، الإملاء، الترقيم، بناء الجملة، الوضوح، الحشو، التكرار، الانتقال، التماسك، الترجمة الحرفية، التركيب الاصطناعي، والأسلوب الآلي النمطي.",
+                        text = dimensionDescriptionAr(project, selectedDimension),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -268,7 +373,12 @@ fun LanguageReviewModule(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        ReviewScope.entries.forEach { scope ->
+                        val availableScopes = when (selectedDimension) {
+                            ReviewDimension.GUIDE_COMPLIANCE -> listOf(ReviewScope.FULL_RESEARCH, ReviewScope.SECTION)
+                            ReviewDimension.STRUCTURE -> listOf(ReviewScope.FULL_RESEARCH, ReviewScope.CHAPTER, ReviewScope.SECTION)
+                            else -> ReviewScope.entries
+                        }
+                        availableScopes.forEach { scope ->
                             FilterChip(
                                 selected = selectedScope == scope,
                                 onClick = { onSelectScope(scope) },
@@ -278,7 +388,7 @@ fun LanguageReviewModule(
                         }
                     }
 
-                    if (sections.isEmpty()) {
+                    if (sections.isEmpty() && selectedDimension != ReviewDimension.GUIDE_COMPLIANCE && selectedDimension != ReviewDimension.STRUCTURE) {
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceVariant,
                             shape = MaterialTheme.shapes.small,
@@ -295,91 +405,111 @@ fun LanguageReviewModule(
                             }
                         }
                     } else {
-                        when (selectedScope) {
-                            ReviewScope.SENTENCE, ReviewScope.PARAGRAPH, ReviewScope.SECTION -> {
-                                Text("المبحث / المقطع المستهدف:", style = MaterialTheme.typography.labelMedium)
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    sections.forEach { sec ->
-                                        FilterChip(
-                                            selected = selectedSectionId == sec.id,
-                                            onClick = {
-                                                selectedSectionId = sec.id
-                                                selectedParagraphIndex = 0
-                                                selectedSentenceIndex = 0
-                                            },
-                                            label = { Text(sec.title) }
-                                        )
+                        if (sections.isNotEmpty()) {
+                            when (selectedScope) {
+                                ReviewScope.SENTENCE, ReviewScope.PARAGRAPH, ReviewScope.SECTION -> {
+                                    Text("المبحث / المقطع المستهدف:", style = MaterialTheme.typography.labelMedium)
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        sections.forEach { sec ->
+                                            FilterChip(
+                                                selected = selectedSectionId == sec.id,
+                                                onClick = {
+                                                    selectedSectionId = sec.id
+                                                    selectedParagraphIndex = 0
+                                                    selectedSentenceIndex = 0
+                                                },
+                                                label = { Text(sec.title) }
+                                            )
+                                        }
                                     }
-                                }
-                                if (selectedScope == ReviewScope.PARAGRAPH || selectedScope == ReviewScope.SENTENCE) {
-                                    if (paragraphsInSection.isNotEmpty()) {
-                                        Text("الفقرة:", style = MaterialTheme.typography.labelMedium)
+                                    if (!selectedDimension.isPartB && (selectedScope == ReviewScope.PARAGRAPH || selectedScope == ReviewScope.SENTENCE)) {
+                                        if (paragraphsInSection.isNotEmpty()) {
+                                            Text("الفقرة:", style = MaterialTheme.typography.labelMedium)
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                paragraphsInSection.forEach { p ->
+                                                    FilterChip(
+                                                        selected = selectedParagraphIndex == p.paragraphIndex,
+                                                        onClick = {
+                                                            selectedParagraphIndex = p.paragraphIndex
+                                                            selectedSentenceIndex = 0
+                                                        },
+                                                        label = { Text("فقرة ${p.paragraphIndex + 1}") }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (!selectedDimension.isPartB && selectedScope == ReviewScope.SENTENCE && sentencesInParagraph.isNotEmpty()) {
+                                        Text("الجملة:", style = MaterialTheme.typography.labelMedium)
                                         FlowRow(
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                                             verticalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            paragraphsInSection.forEach { p ->
+                                            sentencesInParagraph.forEach { s ->
                                                 FilterChip(
-                                                    selected = selectedParagraphIndex == p.paragraphIndex,
-                                                    onClick = {
-                                                        selectedParagraphIndex = p.paragraphIndex
-                                                        selectedSentenceIndex = 0
-                                                    },
-                                                    label = { Text("فقرة ${p.paragraphIndex + 1}") }
+                                                    selected = selectedSentenceIndex == s.sentenceIndex,
+                                                    onClick = { selectedSentenceIndex = s.sentenceIndex },
+                                                    label = { Text("جملة ${s.sentenceIndex + 1}: ${s.text.take(24)}…") }
                                                 )
                                             }
                                         }
                                     }
                                 }
-                                if (selectedScope == ReviewScope.SENTENCE && sentencesInParagraph.isNotEmpty()) {
-                                    Text("الجملة:", style = MaterialTheme.typography.labelMedium)
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        sentencesInParagraph.forEach { s ->
-                                            FilterChip(
-                                                selected = selectedSentenceIndex == s.sentenceIndex,
-                                                onClick = { selectedSentenceIndex = s.sentenceIndex },
-                                                label = { Text("جملة ${s.sentenceIndex + 1}: ${s.text.take(24)}…") }
-                                            )
+                                ReviewScope.CHAPTER -> {
+                                    if (chapters.isNotEmpty()) {
+                                        Text("الفصل المستهدف من الخطة:", style = MaterialTheme.typography.labelMedium)
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            chapters.forEach { ch ->
+                                                FilterChip(
+                                                    selected = selectedChapterId == ch.id,
+                                                    onClick = { selectedChapterId = ch.id },
+                                                    label = { Text(ch.title) }
+                                                )
+                                            }
                                         }
+                                    } else {
+                                        Text(
+                                            "لم تُعرّف فصول في الخطة العلمية بعد؛ ستُراجع المقاطع المكتوبة مترابطة.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
                                 }
-                            }
-                            ReviewScope.CHAPTER -> {
-                                if (chapters.isNotEmpty()) {
-                                    Text("الفصل المستهدف من الخطة:", style = MaterialTheme.typography.labelMedium)
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        chapters.forEach { ch ->
-                                            FilterChip(
-                                                selected = selectedChapterId == ch.id,
-                                                onClick = { selectedChapterId = ch.id },
-                                                label = { Text(ch.title) }
-                                            )
-                                        }
-                                    }
-                                } else {
+                                ReviewScope.FULL_RESEARCH -> {
                                     Text(
-                                        "لم تُعرّف فصول في الخطة العلمية بعد؛ ستُراجع المقاطع المكتوبة مترابطة.",
+                                        "سيُراجع المحرك جميع مقاطع الرسالة المكتوبة (${sections.size} مقطع) ضمن بُعد ${selectedDimension.labelAr}.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
-                            ReviewScope.FULL_RESEARCH -> {
-                                Text(
-                                    "سيُراجع المحرك جميع مقاطع الرسالة المكتوبة (${sections.size} مقطع) مع فحص التكرار والربط عبر المباحث.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                        }
+
+                        // Contextual summary strip for Part B dependencies
+                        if (selectedDimension == ReviewDimension.SCIENCE) {
+                            Text(
+                                text = "السياق المرتبط: ${footnotes.size} هامشاً مسجلاً • ${passages.size} فقرة مصدرية مفهرسة للتحقق من العزو.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        } else if (selectedDimension == ReviewDimension.GUIDE_COMPLIANCE) {
+                            val approvedCount = extractedGuideRules.count { it.approvalEnum() == RuleApprovalStatus.APPROVED } +
+                                legacyGuideRules.count { it.confirmedByResearcher }
+                            val totalCount = extractedGuideRules.size + legacyGuideRules.size
+                            Text(
+                                text = "قواعد دليل الجامعة: $approvedCount معتمدة من أصل $totalCount قاعدة (تُميَّز القواعد غير المعتمدة كتنبيه إرشادي فقط).",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
                         }
 
                         Row(
@@ -389,12 +519,12 @@ fun LanguageReviewModule(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = if (useAiModel) "وضع المراجعة المعزز عبر Gemini" else "المحلل اللغوي المحلي (دون استدعاء الذكاء الاصطناعي)",
+                                    text = if (useAiModel) "وضع المراجعة المعزز عبر Gemini" else "المحلل الأكاديمي المحلي (دون استدعاء الذكاء الاصطناعي)",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Medium
                                 )
                                 Text(
-                                    text = "يُوثَّق مؤشر تدخل الذكاء الاصطناعي (aiInvoked) في سجل كل جلسة بشفافية تامة.",
+                                    text = "يُوثَّق مؤشر تدخل الذكاء الاصطناعي (aiInvoked) في سجل كل جلسة دون أي تعديل تلقائي للمتن.",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -405,44 +535,55 @@ fun LanguageReviewModule(
                             )
                         }
 
+                        val runSectionId = activeSection?.id.orEmpty()
                         Button(
                             onClick = {
-                                onRunReview(
-                                    selectedScope,
-                                    selectedSectionId,
-                                    selectedChapterId,
-                                    selectedParagraphIndex,
-                                    selectedSentenceIndex,
-                                    useAiModel
-                                )
+                                when (selectedDimension) {
+                                    ReviewDimension.LANGUAGE, ReviewDimension.STYLE -> onRunReview(
+                                        selectedScope,
+                                        selectedSectionId,
+                                        selectedChapterId,
+                                        selectedParagraphIndex,
+                                        selectedSentenceIndex,
+                                        useAiModel
+                                    )
+                                    ReviewDimension.METHODOLOGY -> onRunMethodologyReview(runSectionId, selectedScope, useAiModel)
+                                    ReviewDimension.SCIENCE -> onRunScientificReview(runSectionId, selectedScope, useAiModel)
+                                    ReviewDimension.TERMINOLOGY -> onRunTerminologyReview(runSectionId, selectedScope, useAiModel)
+                                    ReviewDimension.STRUCTURE -> onRunStructuralReview(selectedScope, selectedSectionId, useAiModel)
+                                    ReviewDimension.GUIDE_COMPLIANCE -> onRunGuideComplianceReview(selectedScope, useAiModel)
+                                }
                             },
-                            enabled = !isBusy && reviewState !is AiActionState.Loading,
-                            modifier = Modifier.fillMaxWidth().testTag("run_language_review_btn")
+                            enabled = !isBusy && activeActionState !is AiActionState.Loading,
+                            modifier = Modifier.fillMaxWidth().testTag(
+                                if (selectedDimension.isPartB) "run_review_${selectedDimension.name.lowercase()}_btn"
+                                else "run_language_review_btn"
+                            )
                         ) {
-                            if (reviewState is AiActionState.Loading) {
+                            if (activeActionState is AiActionState.Loading) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(16.dp),
                                     strokeWidth = 2.dp,
                                     color = MaterialTheme.colorScheme.onPrimary
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("جاري الفحص اللغوي والأسلوبي...")
+                                Text("جاري الفحص في بُعد ${selectedDimension.labelAr}...")
                             } else {
                                 Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("بدء المراجعة اللغوية والأسلوبية (${selectedScope.labelAr})")
+                                Text("بدء مراجعة ${selectedDimension.labelAr} (${selectedScope.labelAr})")
                             }
                         }
                     }
 
-                    if (reviewState is AiActionState.Error) {
+                    if (activeActionState is AiActionState.Error) {
                         Surface(
                             color = MaterialTheme.colorScheme.errorContainer,
                             shape = MaterialTheme.shapes.small,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = reviewState.message,
+                                text = activeActionState.message,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer,
                                 modifier = Modifier.padding(10.dp)
@@ -453,8 +594,8 @@ fun LanguageReviewModule(
             }
         }
 
-        // OUT_OF_SCOPE_FOR_8A Notices (Part B boundary guard)
-        if (outOfScopeNotices.isNotEmpty()) {
+        // OUT_OF_SCOPE_FOR_8A Notices on Part A tabs
+        if (!selectedDimension.isPartB && outOfScopeNotices.isNotEmpty()) {
             item {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)),
@@ -487,8 +628,8 @@ fun LanguageReviewModule(
             }
         }
 
-        // Issue Type Filter Chips
-        if (suggestions.isNotEmpty()) {
+        // Issue Type Filter Chips for current dimension
+        if (dimensionSuggestions.isNotEmpty()) {
             item {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -500,7 +641,7 @@ fun LanguageReviewModule(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "تصفية المقترحات حسب البُعد اللغوي (${suggestions.size} مقترح):",
+                            text = "تصفية نتائج ${selectedDimension.labelAr} (${dimensionSuggestions.size} ملاحظة):",
                             style = MaterialTheme.typography.labelLarge
                         )
                         FlowRow(
@@ -508,18 +649,31 @@ fun LanguageReviewModule(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             FilterChip(
-                                selected = issueFilter == null,
-                                onClick = { issueFilter = null },
-                                label = { Text("الكل (${suggestions.size})") }
+                                selected = issueFilterKey == null,
+                                onClick = { issueFilterKey = null },
+                                label = { Text("الكل (${dimensionSuggestions.size})") }
                             )
-                            LanguageIssueType.entries.forEach { t ->
-                                val count = suggestions.count { it.issueTypeEnum() == t }
-                                if (count > 0) {
-                                    FilterChip(
-                                        selected = issueFilter == t,
-                                        onClick = { issueFilter = if (issueFilter == t) null else t },
-                                        label = { Text("${t.labelAr} ($count)") }
-                                    )
+                            if (!selectedDimension.isPartB) {
+                                LanguageIssueType.entries.forEach { t ->
+                                    val count = dimensionSuggestions.count { it.issueType == t.name }
+                                    if (count > 0) {
+                                        FilterChip(
+                                            selected = issueFilterKey == t.name,
+                                            onClick = { issueFilterKey = if (issueFilterKey == t.name) null else t.name },
+                                            label = { Text("${t.labelAr} ($count)") }
+                                        )
+                                    }
+                                }
+                            } else {
+                                AcademicIssueType.forDimension(selectedDimension).forEach { t ->
+                                    val count = dimensionSuggestions.count { it.issueType == t.name }
+                                    if (count > 0) {
+                                        FilterChip(
+                                            selected = issueFilterKey == t.name,
+                                            onClick = { issueFilterKey = if (issueFilterKey == t.name) null else t.name },
+                                            label = { Text("${t.labelAr} ($count)") }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -529,21 +683,22 @@ fun LanguageReviewModule(
         }
 
         // Suggestions grouped by issueType
-        groupedByIssue.forEach { (issueType, listForType) ->
-            item(key = "hdr_${issueType.name}") {
+        groupedByIssue.forEach { (issueKey, listForType) ->
+            val headerSample = listForType.first()
+            item(key = "hdr_${selectedDimension.name}_$issueKey") {
                 Row(
                     modifier = Modifier.widthIn(max = 920.dp).fillMaxWidth().padding(top = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "${issueType.labelAr} — ${issueType.groupAr}",
+                        text = "${headerSample.resolvedIssueLabelAr()} — ${headerSample.resolvedIssueGroupAr()}",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        text = "${listForType.size} مقترح",
+                        text = "${listForType.size} ملاحظة",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -553,20 +708,30 @@ fun LanguageReviewModule(
             items(listForType, key = { it.resolvedSuggestionId() }) { sug ->
                 LanguageSuggestionCard(
                     suggestion = sug,
-                    sectionTitle = sectionsById[sug.targetRef.sectionId]?.title ?: "المتن",
+                    sectionTitle = sectionsById[sug.targetRef.sectionId]?.title ?: "المشروع",
+                    linkedFootnote = sug.linkedFootnoteId?.let { footnotesById[it] },
+                    linkedPassage = sug.linkedPassageId?.let { passagesById[it] },
+                    linkedGuideRuleTitle = sug.linkedGuideRuleId?.let { gid ->
+                        extractedRulesById[gid]?.let { "${it.guideTitle} (ص ${it.sourcePage})" }
+                            ?: legacyRulesById[gid]?.let { "${it.guideName} (ص ${it.pageNumber})" }
+                    },
+                    linkedOutlineTitle = sug.targetOutlineNodeId?.let { outlineNodesById[it]?.title },
                     isBusy = isBusy,
                     onRequestAccept = { pendingAcceptDialogSuggestion = sug },
                     onRequestEdit = {
                         editedDraftText = sug.researcherEditedText?.takeIf { it.isNotBlank() } ?: sug.proposedText
                         pendingEditDialogSuggestion = sug
                     },
-                    onReject = { onRejectSuggestion(sug) }
+                    onReject = { onRejectSuggestion(sug) },
+                    onOpenFootnotes = onOpenFootnotes,
+                    onOpenSources = onOpenSources,
+                    onOpenUniversityGuide = onOpenUniversityGuide
                 )
             }
         }
 
         // Session Audit History
-        if (sessions.isNotEmpty()) {
+        if (dimensionSessions.isNotEmpty()) {
             item {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -582,10 +747,14 @@ fun LanguageReviewModule(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Icon(Icons.Default.History, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Text("سجل جلسات المراجعة اللغوية والأسلوبية", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "سجل جلسات المراجعة (${selectedDimension.labelAr})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                         HorizontalDivider()
-                        sessions.forEach { sess ->
+                        dimensionSessions.forEach { sess ->
                             Surface(
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                                 shape = MaterialTheme.shapes.small,
@@ -601,7 +770,7 @@ fun LanguageReviewModule(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = "النطاق: ${sess.scopeEnum().labelAr} • اللغة: ${sess.language}",
+                                            text = "البُعد: ${sess.dimensionEnum().labelAr} • النطاق: ${sess.scopeEnum().labelAr}",
                                             style = MaterialTheme.typography.labelLarge,
                                             fontWeight = FontWeight.SemiBold
                                         )
@@ -644,14 +813,40 @@ fun LanguageReviewModule(
     }
 }
 
+private fun dimensionDescriptionAr(project: ResearchProject, dimension: ReviewDimension): String = when (dimension) {
+    ReviewDimension.LANGUAGE ->
+        LanguageStyleReviewEngine.disciplineRegisterSummaryAr(project.disciplineEnum()) +
+            " • فحص النحو والصرف والإملاء والترقيم وبناء الجملة والوضوح والحشو."
+    ReviewDimension.STYLE ->
+        LanguageStyleReviewEngine.disciplineRegisterSummaryAr(project.disciplineEnum()) +
+            " • فحص التكرار والانتقال وتماسك الفقرة والترجمة الحرفية والتراكيب الاصطناعية والأسلوب الآلي النمطي."
+    ReviewDimension.METHODOLOGY ->
+        "المراجعة المنهجية (الباب 8 §5، الباب 20 §4): فحص حضور المنهج المعلن (${project.primaryMethodology.ifBlank { "غير محدد" }}) والمناهج الثانوية دون مساس بمتن الباحث."
+    ReviewDimension.SCIENCE ->
+        "المراجعة العلمية والتوثيقية (الباب 20 §5): التحقق من سند الادعاءات، العزو إلى المقاطع المصدرية المفهرسة، التناقض الداخلي، الاستدلال الدائري، والتعميم غير المقيّد."
+    ReviewDimension.TERMINOLOGY ->
+        "المراجعة الاصطلاحية (الباب 5، الباب 8): مقارنة المصطلحات بقائمة المصطلحات المركزية في الهوية المنهجية والتخصص، وتقديم ملاحظات استشارية دون تبديل تلقائي."
+    ReviewDimension.STRUCTURE ->
+        "المراجعة الهيكلية (الباب 8): تقييم مطابقة العنوان للمضمون، توازن الأقسام، التسلسل المنطقي، الربط، والانحراف عن الخطة — استشاري دون تعديل الخطة."
+    ReviewDimension.GUIDE_COMPLIANCE ->
+        "مطابقة دليل الجامعة: التحقق من الأقسام الإلزامية، حدود الصفحات، تنسيق العناوين والهوامش والمراجع وفق القواعد المعتمدة فقط."
+}
+
 @Composable
 private fun LanguageSuggestionCard(
     suggestion: ReviewSuggestion,
     sectionTitle: String,
+    linkedFootnote: FootnoteRecord?,
+    linkedPassage: SourcePassage?,
+    linkedGuideRuleTitle: String?,
+    linkedOutlineTitle: String?,
     isBusy: Boolean,
     onRequestAccept: () -> Unit,
     onRequestEdit: () -> Unit,
-    onReject: () -> Unit
+    onReject: () -> Unit,
+    onOpenFootnotes: () -> Unit,
+    onOpenSources: () -> Unit,
+    onOpenUniversityGuide: () -> Unit
 ) {
     val status = suggestion.statusEnum()
     val severity = suggestion.severityEnum()
@@ -660,6 +855,7 @@ private fun LanguageSuggestionCard(
         ReviewSeverity.MODERATE -> MaterialTheme.colorScheme.tertiary
         ReviewSeverity.MINOR -> MaterialTheme.colorScheme.secondary
     }
+    val isInformationalNotice = suggestion.isGuideRuleUnverifiedNotice() || suggestion.isUnverifiedSourceNotice()
 
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -682,7 +878,7 @@ private fun LanguageSuggestionCard(
                         shape = MaterialTheme.shapes.extraSmall
                     ) {
                         Text(
-                            text = suggestion.issueTypeEnum().labelAr,
+                            text = suggestion.resolvedIssueLabelAr(),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -707,6 +903,32 @@ private fun LanguageSuggestionCard(
                 )
             }
 
+            if (isInformationalNotice) {
+                Surface(
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.WarningAmber,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "تنبيه إرشادي غير متحقق منه — لا يُعدّ مخالفة مثبتة.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                    }
+                }
+            }
+
             Text(
                 text = "الموضع: $sectionTitle • فقرة ${suggestion.targetRef.paragraphIndex + 1} (${suggestion.passageId})",
                 style = MaterialTheme.typography.labelSmall,
@@ -719,7 +941,11 @@ private fun LanguageSuggestionCard(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(10.dp)) {
-                    Text("النص الأصلي:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                    Text(
+                        text = if (suggestion.dimensionEnum().isPartB) "الموضع / النص المرصود:" else "النص الأصلي:",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
                     Text(suggestion.originalText, style = MaterialTheme.typography.bodyMedium)
                 }
             }
@@ -730,12 +956,92 @@ private fun LanguageSuggestionCard(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(10.dp)) {
-                    Text("الصياغة المقترحة:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    Text(
+                        text = if (suggestion.dimensionEnum().isPartB) "التوصية الأكاديمية:" else "الصياغة المقترحة:",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                     Text(
                         text = suggestion.researcherEditedText?.takeIf { it.isNotBlank() } ?: suggestion.proposedText,
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium
                     )
+                }
+            }
+
+            // Traceable links to Footnotes, Passages, Guide Rules, and Outline Nodes
+            if (linkedFootnote != null || linkedPassage != null || linkedGuideRuleTitle != null || linkedOutlineTitle != null ||
+                !suggestion.linkedFootnoteId.isNullOrBlank() || !suggestion.linkedPassageId.isNullOrBlank() || !suggestion.linkedGuideRuleId.isNullOrBlank()
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Text("الإحالات والروابط التوثيقية:", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                        }
+                        if (linkedFootnote != null || !suggestion.linkedFootnoteId.isNullOrBlank()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "الهامش: ${linkedFootnote?.footnoteText?.take(80) ?: suggestion.linkedFootnoteId}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = onOpenFootnotes) { Text("عرض الهامش") }
+                            }
+                        }
+                        if (linkedPassage != null || !suggestion.linkedPassageId.isNullOrBlank()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (linkedPassage != null) {
+                                        "المقطع المصدري: ${linkedPassage.documentTitle} (ص ${linkedPassage.pageNumber})"
+                                    } else {
+                                        "معرّف المقطع المصدري: ${suggestion.linkedPassageId}"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = onOpenSources) { Text("عرض المصادر") }
+                            }
+                        }
+                        if (linkedGuideRuleTitle != null || !suggestion.linkedGuideRuleId.isNullOrBlank()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "قاعدة الدليل: ${linkedGuideRuleTitle ?: suggestion.linkedGuideRuleId}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = onOpenUniversityGuide) { Text("عرض الدليل") }
+                            }
+                        }
+                        if (linkedOutlineTitle != null) {
+                            Text(
+                                text = "عنصر الخطة المرتبط: $linkedOutlineTitle",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    }
                 }
             }
 
@@ -757,7 +1063,7 @@ private fun LanguageSuggestionCard(
                     ) {
                         Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("اعتماد")
+                        Text(if (suggestion.dimensionEnum().isPartB) "اعتماد وتوثيق" else "اعتماد")
                     }
                     OutlinedButton(
                         onClick = onRequestEdit,

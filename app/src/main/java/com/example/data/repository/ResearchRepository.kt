@@ -45,6 +45,7 @@ import com.example.domain.model.ResearchProject
 import com.example.domain.model.ResearchSource
 import com.example.domain.model.ResearcherProfile
 import com.example.domain.model.RetrievalSession
+import com.example.domain.model.ReviewDimension
 import com.example.domain.model.ReviewScope
 import com.example.domain.model.ReviewSession
 import com.example.domain.model.ReviewSeverity
@@ -88,6 +89,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import java.util.concurrent.ConcurrentHashMap
 
 open class ResearchRepository(
     private val db: FirebaseFirestore,
@@ -98,6 +100,8 @@ open class ResearchRepository(
             context.applicationContext.getString(R.string.firestore_database_id)
         )
     )
+
+    private val lastRevisionIdBySection = ConcurrentHashMap<String, String>()
 
     private fun requireUserId(expectedUserId: String? = null): String {
         val uid = auth.currentUser?.uid
@@ -574,6 +578,7 @@ open class ResearchRepository(
                 )
             )
             batch.commit().await()
+            lastRevisionIdBySection[section.id] = revRef.id
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -2878,6 +2883,26 @@ open class ResearchRepository(
         suggestions: List<ReviewSuggestion>,
         aiInvoked: Boolean,
         markCompletedOnCreate: Boolean = false
+    ): Result<String> = saveAcademicReviewSessionAndSuggestions(
+        userId = userId,
+        projectId = projectId,
+        dimension = ReviewDimension.LANGUAGE,
+        scope = scope,
+        targetRef = targetRef,
+        suggestions = suggestions,
+        aiInvoked = aiInvoked,
+        markCompletedOnCreate = markCompletedOnCreate
+    )
+
+    open suspend fun saveAcademicReviewSessionAndSuggestions(
+        userId: String,
+        projectId: String,
+        dimension: ReviewDimension,
+        scope: ReviewScope,
+        targetRef: ReviewTargetRef,
+        suggestions: List<ReviewSuggestion>,
+        aiInvoked: Boolean,
+        markCompletedOnCreate: Boolean = false
     ): Result<String> {
         val sessionRef = db.collection("users").document(userId)
             .collection("projects").document(projectId)
@@ -2897,6 +2922,7 @@ open class ResearchRepository(
                 "sessionId" to sessionId,
                 "userId" to uid,
                 "projectId" to projectId,
+                "dimension" to dimension.name,
                 "scope" to scope.name,
                 "targetRef" to validRefMap,
                 "language" to LanguageStyleReviewEngine.LANGUAGE_AR,
@@ -2927,6 +2953,7 @@ open class ResearchRepository(
                 val cleanOrig = sug.originalText.take(20000)
                 val cleanProp = sug.proposedText.take(20000)
                 val cleanExp = LanguageStyleReviewEngine.normalizeSingleSentenceArabic(sug.explanation).take(1000)
+                val resolvedIssue = sug.academicIssueTypeEnum()?.name ?: sug.issueTypeEnum().name
                 val sRef = mapOf(
                     "sectionId" to sug.targetRef.sectionId.take(128),
                     "paragraphIndex" to sug.targetRef.paragraphIndex.coerceIn(0L, 10000L),
@@ -2941,6 +2968,7 @@ open class ResearchRepository(
                     "userId" to uid,
                     "projectId" to projectId,
                     "sessionId" to sessionId,
+                    "dimension" to sug.dimensionEnum().name,
                     "scope" to sug.scopeEnum().name,
                     "targetRef" to sRef,
                     "passageId" to sug.passageId.ifBlank {
@@ -2953,13 +2981,17 @@ open class ResearchRepository(
                     }.take(160),
                     "originalText" to cleanOrig,
                     "proposedText" to cleanProp,
-                    "issueType" to sug.issueTypeEnum().name,
+                    "issueType" to resolvedIssue,
                     "explanation" to cleanExp,
                     "severity" to sug.severityEnum().name,
                     "status" to SuggestionStatus.PENDING.name,
+                    "linkedFootnoteId" to sug.linkedFootnoteId?.trim()?.takeIf { it.isNotEmpty() }?.take(128),
+                    "linkedPassageId" to sug.linkedPassageId?.trim()?.takeIf { it.isNotEmpty() }?.take(160),
+                    "linkedGuideRuleId" to sug.linkedGuideRuleId?.trim()?.takeIf { it.isNotEmpty() }?.take(128),
+                    "targetOutlineNodeId" to sug.targetOutlineNodeId?.trim()?.takeIf { it.isNotEmpty() }?.take(128),
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
-                )
+                ).filterValues { it != null } as Map<String, Any>
             }
 
             for (sug in head) {
@@ -3006,12 +3038,102 @@ open class ResearchRepository(
                 require(cleanEdit.isNotEmpty()) { "يرجى إدخال الصياغة المعدّلة من الباحث." }
                 updates["researcherEditedText"] = cleanEdit
             }
-            db.collection("users").document(uid)
+            val sugRef = db.collection("users").document(uid)
                 .collection("projects").document(projectId)
                 .collection("review_suggestions").document(suggestionId)
-                .update(updates)
-                .await()
+            if (status == SuggestionStatus.ACCEPTED) {
+                val snap = sugRef.get().await()
+                val targetSectionId = (snap.get("targetRef") as? Map<*, *>)?.get("sectionId") as? String
+                val knownRevId = targetSectionId?.let { lastRevisionIdBySection[it] }
+                if (!knownRevId.isNullOrBlank()) {
+                    updates["appliedRevisionId"] = knownRevId
+                } else {
+                    // Record decision log atomically so ACCEPTED never violates audit integrity rule
+                    val logRef = db.collection("users").document(uid)
+                        .collection("projects").document(projectId)
+                        .collection("ai_logs").document()
+                    updates["appliedDecisionLogId"] = logRef.id
+                    val batch = db.batch()
+                    batch.set(
+                        logRef,
+                        mapOf(
+                            "userId" to uid,
+                            "projectId" to projectId,
+                            "sectionId" to targetSectionId?.takeIf { it.isNotBlank() }?.take(128),
+                            "assistanceMode" to AiAssistanceMode.EDITORIAL_ASSIST.name,
+                            "taskLabel" to "اعتماد مقترح المراجعة الأكاديمية",
+                            "originalText" to (snap.getString("originalText") ?: suggestionId).take(50000),
+                            "suggestedText" to (snap.getString("proposedText") ?: suggestionId).take(50000),
+                            "rationale" to snap.getString("explanation")?.take(4000),
+                            "decision" to AiDecision.ACCEPTED.name,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        ).filterValues { it != null } as Map<String, Any>
+                    )
+                    batch.update(sugRef, updates)
+                    batch.commit().await()
+                    return Result.success(Unit)
+                }
+            }
+            sugRef.update(updates).await()
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    open suspend fun acceptAdvisorySuggestionWithDecisionLog(
+        userId: String,
+        projectId: String,
+        suggestion: ReviewSuggestion,
+        editedText: String? = null
+    ): Result<String> {
+        val suggestionId = suggestion.resolvedSuggestionId()
+        val path = "users/$userId/projects/$projectId/review_suggestions/$suggestionId"
+        return try {
+            val uid = requireUserId(userId)
+            val cleanEdited = editedText?.trim()?.takeIf { it.isNotEmpty() }?.take(20000)
+            val isEdited = cleanEdited != null && cleanEdited != suggestion.proposedText
+            val newStatus = if (isEdited) SuggestionStatus.EDITED else SuggestionStatus.ACCEPTED
+            val aiDecision = if (isEdited) AiDecision.MODIFIED else AiDecision.ACCEPTED
+
+            val projectRef = db.collection("users").document(uid)
+                .collection("projects").document(projectId)
+            val logRef = projectRef.collection("ai_logs").document()
+            val sugRef = projectRef.collection("review_suggestions").document(suggestionId)
+
+            val logPayload = mapOf(
+                "userId" to uid,
+                "projectId" to projectId,
+                "sectionId" to suggestion.targetRef.sectionId.takeIf { it.isNotBlank() }?.take(128),
+                "assistanceMode" to AiAssistanceMode.ANALYTICAL_ASSIST.name,
+                "taskLabel" to "اعتماد توصية ${suggestion.dimensionEnum().labelAr} (${suggestion.resolvedIssueLabelAr()})".take(200),
+                "originalText" to suggestion.originalText.take(50000),
+                "suggestedText" to (cleanEdited ?: suggestion.proposedText).take(50000),
+                "rationale" to suggestion.explanation.take(4000),
+                "decision" to aiDecision.name,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null } as Map<String, Any>
+
+            val sugUpdates = mutableMapOf<String, Any>(
+                "status" to newStatus.name,
+                "appliedDecisionLogId" to logRef.id,
+                "reviewedAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (isEdited && cleanEdited != null) {
+                sugUpdates["researcherEditedText"] = cleanEdited
+            }
+
+            val batch = db.batch()
+            batch.set(logRef, logPayload)
+            batch.update(sugRef, sugUpdates)
+            batch.commit().await()
+            Result.success(logRef.id)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

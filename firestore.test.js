@@ -2501,3 +2501,298 @@ test("Prompt 8a Test 11 & 12: review_sessions enforces immutability once complet
   await assertSucceeds(openSessRef.delete());
 });
 
+test("Prompt 8b Test 13: review_suggestions supports Part B dimensions, rejects dimension/issueType mismatch, and isolates across users", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const now = new Date(Date.now() - 2000);
+
+  const projRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("projects")
+    .doc("proj_rev_8b");
+  await assertSucceeds(projRef.set(validProjectPayload(ALICE_UID)));
+
+  // 1. Valid creates across all 5 Part B dimensions with optional traceable links succeed
+  const partBCases = [
+    {
+      id: "sug_meth_1",
+      dimension: "METHODOLOGY",
+      issueType: "METHOD_MISSING",
+      extra: {},
+    },
+    {
+      id: "sug_sci_1",
+      dimension: "SCIENCE",
+      issueType: "POSSIBLE_MISATTRIBUTION",
+      extra: { linkedFootnoteId: "fn_1", linkedPassageId: "psg_1" },
+    },
+    {
+      id: "sug_term_1",
+      dimension: "TERMINOLOGY",
+      issueType: "DISCIPLINE_MISMATCH",
+      extra: {},
+    },
+    {
+      id: "sug_struct_1",
+      dimension: "STRUCTURE",
+      issueType: "HEADING_CONTENT_MISMATCH",
+      extra: { targetOutlineNodeId: "node_1" },
+    },
+    {
+      id: "sug_guide_1",
+      dimension: "GUIDE_COMPLIANCE",
+      issueType: "GUIDE_RULE_UNVERIFIED",
+      extra: { linkedGuideRuleId: "rule_1" },
+    },
+  ];
+
+  for (const c of partBCases) {
+    await assertSucceeds(
+      projRef.collection("review_suggestions").doc(c.id).set({
+        suggestionId: c.id,
+        userId: ALICE_UID,
+        projectId: "proj_rev_8b",
+        sessionId: "sess_8b_1",
+        dimension: c.dimension,
+        scope: "SECTION",
+        targetRef: { sectionId: "sec_1", paragraphIndex: 0, startOffset: 0, endOffset: 30 },
+        passageId: `sec_sec_1_p0_0_30_${c.id}`,
+        originalText: "النص المرصود في المبحث",
+        proposedText: "التوصية الأكاديمية",
+        issueType: c.issueType,
+        explanation: "تعليل أكاديمي محدد.",
+        severity: "MODERATE",
+        status: "PENDING",
+        ...c.extra,
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+  }
+
+  // 2. Rejects mismatched dimension and issueType (e.g. dimension=METHODOLOGY with GUIDE_PAGE_LIMIT_EXCEEDED)
+  await assertFails(
+    projRef.collection("review_suggestions").doc("sug_mismatch").set({
+      suggestionId: "sug_mismatch",
+      userId: ALICE_UID,
+      projectId: "proj_rev_8b",
+      sessionId: "sess_8b_1",
+      dimension: "METHODOLOGY",
+      scope: "SECTION",
+      targetRef: { sectionId: "sec_1", paragraphIndex: 0, startOffset: 0, endOffset: 20 },
+      passageId: "sec_sec_1_p0_0_20",
+      originalText: "نص",
+      proposedText: "مقترح",
+      issueType: "GUIDE_PAGE_LIMIT_EXCEEDED",
+      explanation: "تصنيف متعارض مع البعد.",
+      severity: "MAJOR",
+      status: "PENDING",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 3. Rejects mutating immutable dimension on update
+  await assertFails(
+    projRef.collection("review_suggestions").doc("sug_meth_1").update({
+      dimension: "SCIENCE",
+      reviewedAt: new Date(Date.now() - 400),
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // 4. Cross-user isolation and unauthenticated denial
+  const bobAliceProj = bobDb.collection("users").doc(ALICE_UID).collection("projects").doc("proj_rev_8b");
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("projects").doc("proj_rev_8b").collection("review_suggestions").get()
+  );
+  await assertFails(bobAliceProj.collection("review_suggestions").doc("sug_meth_1").get());
+  await assertFails(bobAliceProj.collection("review_suggestions").get());
+  await assertFails(bobAliceProj.collection("review_suggestions").doc("sug_meth_1").delete());
+
+  // 5. Owner get & list succeed
+  await assertSucceeds(projRef.collection("review_suggestions").doc("sug_sci_1").get());
+  await assertSucceeds(projRef.collection("review_suggestions").get());
+});
+
+test("Prompt 8b Test 14: review_sessions supports Part B dimensions and preserves immutability once completed", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  const projRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("projects")
+    .doc("proj_sess_8b");
+  await assertSucceeds(projRef.set(validProjectPayload(ALICE_UID)));
+
+  const sessRef = projRef.collection("review_sessions").doc("sess_guide_8b");
+  await assertSucceeds(
+    sessRef.set({
+      sessionId: "sess_guide_8b",
+      userId: ALICE_UID,
+      projectId: "proj_sess_8b",
+      dimension: "GUIDE_COMPLIANCE",
+      scope: "FULL_RESEARCH",
+      targetRef: { sectionId: "sec_1", paragraphIndex: 0, startOffset: 0, endOffset: 0 },
+      language: "AR",
+      suggestionsGenerated: 3,
+      suggestionsAccepted: 0,
+      suggestionsRejected: 0,
+      startedAt: now,
+      aiInvoked: false,
+    })
+  );
+
+  // Reject changing immutable dimension
+  await assertFails(
+    sessRef.update({
+      dimension: "STRUCTURE",
+      suggestionsAccepted: 1,
+    })
+  );
+
+  // Complete session
+  await assertSucceeds(
+    sessRef.update({
+      suggestionsAccepted: 2,
+      suggestionsRejected: 1,
+      completedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  // Completed session cannot be modified
+  await assertFails(
+    sessRef.update({
+      suggestionsAccepted: 3,
+    })
+  );
+
+  // Bob isolation
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("projects").doc("proj_sess_8b").collection("review_sessions").get()
+  );
+});
+
+test("Prompt 8b Test 15: No suggestion can transition to ACCEPTED without a corresponding revision or decision log", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  const projRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("projects")
+    .doc("proj_accept_guard");
+  await assertSucceeds(projRef.set(validProjectPayload(ALICE_UID)));
+
+  const sugRevRef = projRef.collection("review_suggestions").doc("sug_need_rev");
+  const sugLogRef = projRef.collection("review_suggestions").doc("sug_need_log");
+
+  for (const [ref, id] of [
+    [sugRevRef, "sug_need_rev"],
+    [sugLogRef, "sug_need_log"],
+  ]) {
+    await assertSucceeds(
+      ref.set({
+        suggestionId: id,
+        userId: ALICE_UID,
+        projectId: "proj_accept_guard",
+        sessionId: "sess_guard_1",
+        dimension: "METHODOLOGY",
+        scope: "SECTION",
+        targetRef: { sectionId: "sec_1", paragraphIndex: 0, startOffset: 0, endOffset: 15 },
+        passageId: `psg_${id}`,
+        originalText: "نص أصلي",
+        proposedText: "توصية مقترحة",
+        issueType: "METHOD_MISSING",
+        explanation: "تعليل منهجي.",
+        severity: "MAJOR",
+        status: "PENDING",
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+  }
+
+  // 1. Direct ACCEPTED update WITHOUT appliedRevisionId or appliedDecisionLogId MUST FAIL
+  await assertFails(
+    sugRevRef.update({
+      status: "ACCEPTED",
+      reviewedAt: new Date(Date.now() - 500),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // 2. Direct ACCEPTED update pointing to a NON-EXISTENT revision MUST FAIL
+  await assertFails(
+    sugRevRef.update({
+      status: "ACCEPTED",
+      appliedRevisionId: "nonexistent_rev_id",
+      reviewedAt: new Date(Date.now() - 500),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // 3. Direct ACCEPTED update pointing to a NON-EXISTENT ai_logs entry MUST FAIL
+  await assertFails(
+    sugLogRef.update({
+      status: "ACCEPTED",
+      appliedDecisionLogId: "nonexistent_log_id",
+      reviewedAt: new Date(Date.now() - 500),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // 4. Batched create of revisions/{revId} + ACCEPTED update with appliedRevisionId SUCCEEDS
+  const revId = "rev_accept_1";
+  const revRef = projRef.collection("revisions").doc(revId);
+  const revBatch = aliceDb.batch();
+  revBatch.set(revRef, {
+    userId: ALICE_UID,
+    projectId: "proj_accept_guard",
+    sectionId: "sec_1",
+    sectionTitle: "المبحث الأول",
+    previousContent: "نص أصلي",
+    newContent: "نص محدث",
+    actionType: "AI_ACCEPTED",
+    changeReason: "اعتماد مقترح المراجعة",
+    createdAt: now,
+  });
+  revBatch.update(sugRevRef, {
+    status: "ACCEPTED",
+    appliedRevisionId: revId,
+    reviewedAt: new Date(Date.now() - 400),
+    updatedAt: new Date(Date.now() - 400),
+  });
+  await assertSucceeds(revBatch.commit());
+
+  // 5. Batched create of ai_logs/{logId} + ACCEPTED update with appliedDecisionLogId SUCCEEDS
+  const logId = "log_accept_1";
+  const logRef = projRef.collection("ai_logs").doc(logId);
+  const logBatch = aliceDb.batch();
+  logBatch.set(logRef, {
+    userId: ALICE_UID,
+    projectId: "proj_accept_guard",
+    sectionId: "sec_1",
+    assistanceMode: "ANALYTICAL_ASSIST",
+    taskLabel: "اعتماد توصية المنهجية",
+    originalText: "نص أصلي",
+    suggestedText: "توصية مقترحة",
+    rationale: "تعليل منهجي.",
+    decision: "ACCEPTED",
+    createdAt: now,
+    updatedAt: now,
+  });
+  logBatch.update(sugLogRef, {
+    status: "ACCEPTED",
+    appliedDecisionLogId: logId,
+    reviewedAt: new Date(Date.now() - 300),
+    updatedAt: new Date(Date.now() - 300),
+  });
+  await assertSucceeds(logBatch.commit());
+});
+
+

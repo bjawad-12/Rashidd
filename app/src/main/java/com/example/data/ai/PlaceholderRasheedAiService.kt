@@ -1,8 +1,12 @@
 package com.example.data.ai
 
+import com.example.domain.model.AcademicReviewEngine
 import com.example.domain.model.AiAssistanceMode
+import com.example.domain.model.BibliographyResult
 import com.example.domain.model.DocumentSection
 import com.example.domain.model.ExtractedGuidePage
+import com.example.domain.model.ExtractedGuideRule
+import com.example.domain.model.FootnoteRecord
 import com.example.domain.model.IslamicAppliedSource
 import com.example.domain.model.IslamicClaim
 import com.example.domain.model.IslamicClaimType
@@ -20,12 +24,17 @@ import com.example.domain.model.LegalStatementKind
 import com.example.domain.model.LegalUncertainty
 import com.example.domain.model.LegalVerificationLevel
 import com.example.domain.model.MadhhabPositionEntry
+import com.example.domain.model.MethodologyProfile
+import com.example.domain.model.OutlineNode
 import com.example.domain.model.ResearchProject
 import com.example.domain.model.RetrievalClaim
 import com.example.domain.model.RetrievalQuotation
+import com.example.domain.model.ReviewDimension
 import com.example.domain.model.ReviewScope
 import com.example.domain.model.RuleConfidence
 import com.example.domain.model.SourcePassage
+import com.example.domain.model.SourceRecord
+import com.example.domain.model.UniversityGuideRule
 
 class PlaceholderRasheedAiService : RasheedAiService {
 
@@ -329,6 +338,73 @@ class PlaceholderRasheedAiService : RasheedAiService {
             targetSentenceIndex = targetSentenceIndex,
             requestedInstruction = requestedInstruction
         )
+    )
+
+    override suspend fun reviewAcademicDimension(
+        project: ResearchProject,
+        dimension: ReviewDimension,
+        scope: ReviewScope,
+        sections: List<DocumentSection>,
+        targetSectionId: String?,
+        profile: MethodologyProfile,
+        outlineNodes: List<OutlineNode>,
+        footnotes: List<FootnoteRecord>,
+        passages: List<SourcePassage>,
+        sources: List<SourceRecord>,
+        bibliography: BibliographyResult,
+        extractedRules: List<ExtractedGuideRule>,
+        legacyGuideRules: List<UniversityGuideRule>
+    ): Result<LanguageReviewOutput> = Result.success(
+        when (dimension) {
+            ReviewDimension.LANGUAGE, ReviewDimension.STYLE -> LanguageStyleReviewEngine.analyzeOffline(
+                project = project,
+                scope = scope,
+                sections = sections,
+                targetSectionId = targetSectionId
+            )
+            ReviewDimension.METHODOLOGY -> AcademicReviewEngine.reviewMethodology(
+                project = project,
+                profile = profile,
+                sections = sections,
+                targetSectionId = targetSectionId,
+                scope = scope
+            )
+            ReviewDimension.SCIENCE -> AcademicReviewEngine.reviewScience(
+                project = project,
+                sections = sections,
+                targetSectionId = targetSectionId,
+                footnotes = footnotes,
+                passages = passages,
+                sources = sources,
+                scope = scope
+            )
+            ReviewDimension.TERMINOLOGY -> AcademicReviewEngine.reviewTerminology(
+                project = project,
+                profile = profile,
+                sections = sections,
+                targetSectionId = targetSectionId,
+                sources = sources,
+                passages = passages,
+                scope = scope
+            )
+            ReviewDimension.STRUCTURE -> AcademicReviewEngine.reviewStructure(
+                project = project,
+                sections = sections,
+                outlineNodes = outlineNodes,
+                targetSectionId = targetSectionId,
+                scope = scope
+            )
+            ReviewDimension.GUIDE_COMPLIANCE -> AcademicReviewEngine.reviewGuideCompliance(
+                project = project,
+                sections = sections,
+                outlineNodes = outlineNodes,
+                footnotes = footnotes,
+                bibliography = bibliography,
+                extractedRules = extractedRules,
+                legacyGuideRules = legacyGuideRules,
+                scope = scope
+            )
+        }
     )
 
     override suspend fun generateTextEmbedding(

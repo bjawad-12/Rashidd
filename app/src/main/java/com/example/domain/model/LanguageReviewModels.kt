@@ -14,6 +14,21 @@ enum class ReviewScope(val labelAr: String) {
     FULL_RESEARCH("البحث كاملاً")
 }
 
+enum class ReviewDimension(val labelAr: String, val isPartB: Boolean) {
+    LANGUAGE("اللغة", false),
+    STYLE("الأسلوب", false),
+    METHODOLOGY("المنهجية", true),
+    SCIENCE("العلمية", true),
+    TERMINOLOGY("الاصطلاحية", true),
+    STRUCTURE("الهيكلية", true),
+    GUIDE_COMPLIANCE("مطابقة دليل الجامعة", true);
+
+    companion object {
+        fun fromRaw(raw: String?): ReviewDimension? =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) }
+    }
+}
+
 enum class LanguageIssueType(val labelAr: String, val groupAr: String) {
     GRAMMAR("نحو", "السلامة اللغوية"),
     MORPHOLOGY("صرف", "السلامة اللغوية"),
@@ -30,6 +45,69 @@ enum class LanguageIssueType(val labelAr: String, val groupAr: String) {
     GENERIC_AI_STYLE("أسلوب آلي نمطي", "الأصالة الأسلوبية")
 }
 
+enum class AcademicIssueType(
+    val dimension: ReviewDimension,
+    val labelAr: String,
+    val groupAr: String
+) {
+    // 1. Methodology (المنهجية — الباب 8 §5، الباب 20 §4)
+    METHOD_MISSING(ReviewDimension.METHODOLOGY, "غياب المنهج المعلن", "المراجعة المنهجية"),
+    METHOD_CONTRADICTION(ReviewDimension.METHODOLOGY, "تعارض مع المنهج المعلن", "المراجعة المنهجية"),
+    METHOD_UNDERUSED(ReviewDimension.METHODOLOGY, "ضعف توظيف المنهج", "المراجعة المنهجية"),
+    METHOD_OVERAPPLIED(ReviewDimension.METHODOLOGY, "إفراط في توظيف منهج ثانوي", "المراجعة المنهجية"),
+
+    // 2. Scientific (العلمية — الباب 20 §5)
+    UNSUPPORTED_CLAIM(ReviewDimension.SCIENCE, "ادعاء غير مسند بمصدر", "المراجعة العلمية والتوثيقية"),
+    INTERNAL_CONTRADICTION(ReviewDimension.SCIENCE, "تعارض داخلي في المتن", "المراجعة العلمية والتوثيقية"),
+    CIRCULAR_REASONING(ReviewDimension.SCIENCE, "استدلال دائري / مصادرة على المطلوب", "المراجعة العلمية والتوثيقية"),
+    OVERGENERALIZATION(ReviewDimension.SCIENCE, "تعميم غير مقيّد", "المراجعة العلمية والتوثيقية"),
+    POSSIBLE_MISATTRIBUTION(ReviewDimension.SCIENCE, "احتمال خطأ في العزو للمصدر", "المراجعة العلمية والتوثيقية"),
+    UNVERIFIED_AGAINST_SOURCE(ReviewDimension.SCIENCE, "إحالة غير متحقق منها لغياب النص", "المراجعة العلمية والتوثيقية"),
+
+    // 3. Terminology (الاصطلاحية — الباب 5، الباب 8)
+    TERM_INCONSISTENCY(ReviewDimension.TERMINOLOGY, "اضطراب وتباين اصطلاحي", "المراجعة الاصطلاحية"),
+    TERM_IMPRECISION(ReviewDimension.TERMINOLOGY, "عدم دقة المصطلح", "المراجعة الاصطلاحية"),
+    DISCIPLINE_MISMATCH(ReviewDimension.TERMINOLOGY, "خلط اصطلاحي بين التخصصات", "المراجعة الاصطلاحية"),
+    TERM_PROJECTION(ReviewDimension.TERMINOLOGY, "إسقاط اصطلاحي متعسّف", "المراجعة الاصطلاحية"),
+
+    // 4. Structural (الهيكلية — الباب 8)
+    HEADING_CONTENT_MISMATCH(ReviewDimension.STRUCTURE, "تباين العنوان مع المضمون", "المراجعة الهيكلية"),
+    CHAPTER_REDUNDANCY(ReviewDimension.STRUCTURE, "تكرار وتداخل بين الفصول/المباحث", "المراجعة الهيكلية"),
+    UNBALANCED_STRUCTURE(ReviewDimension.STRUCTURE, "عدم توازن البناء الهيكلي", "المراجعة الهيكلية"),
+    BROKEN_PROGRESSION(ReviewDimension.STRUCTURE, "انقطاع التسلسل المنطقي", "المراجعة الهيكلية"),
+    MISSING_TRANSITION(ReviewDimension.STRUCTURE, "غياب الربط الهيكلي بين الأقسام", "المراجعة الهيكلية"),
+    OUTLINE_DRIFT(ReviewDimension.STRUCTURE, "انحراف عن الخطة العلمية المعتمدة", "المراجعة الهيكلية"),
+
+    // 5. Guide Compliance (مطابقة دليل الجامعة)
+    GUIDE_REQUIRED_SECTION_MISSING(ReviewDimension.GUIDE_COMPLIANCE, "قسم إلزامي مفقود وفق الدليل", "مطابقة دليل الجامعة"),
+    GUIDE_PAGE_LIMIT_EXCEEDED(ReviewDimension.GUIDE_COMPLIANCE, "مخالفة حد الصفحات في الدليل", "مطابقة دليل الجامعة"),
+    GUIDE_HEADING_FORMAT(ReviewDimension.GUIDE_COMPLIANCE, "تنسيق العناوين وفق الدليل", "مطابقة دليل الجامعة"),
+    GUIDE_FOOTNOTE_FORMAT(ReviewDimension.GUIDE_COMPLIANCE, "نظام الهوامش وفق الدليل", "مطابقة دليل الجامعة"),
+    GUIDE_BIBLIOGRAPHY_FORMAT(ReviewDimension.GUIDE_COMPLIANCE, "قائمة المراجع وفق الدليل", "مطابقة دليل الجامعة"),
+    GUIDE_RULE_UNVERIFIED(ReviewDimension.GUIDE_COMPLIANCE, "قاعدة إرشادية غير متحقق منها", "مطابقة دليل الجامعة");
+
+    companion object {
+        fun fromRaw(raw: String?): AcademicIssueType? =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) }
+
+        fun forDimension(dimension: ReviewDimension): List<AcademicIssueType> =
+            entries.filter { it.dimension == dimension }
+    }
+}
+
+fun defaultDimensionForIssue(issueType: String): String {
+    val clean = issueType.trim().uppercase()
+    AcademicIssueType.fromRaw(clean)?.let { return it.dimension.name }
+    return when (clean) {
+        LanguageIssueType.TRANSITION.name,
+        LanguageIssueType.COHESION.name,
+        LanguageIssueType.LITERAL_TRANSLATION.name,
+        LanguageIssueType.ARTIFICIAL_CONSTRUCTION.name,
+        LanguageIssueType.GENERIC_AI_STYLE.name -> ReviewDimension.STYLE.name
+        else -> ReviewDimension.LANGUAGE.name
+    }
+}
+
 enum class ReviewSeverity(val labelAr: String) {
     MINOR("طفيف"),
     MODERATE("متوسط"),
@@ -41,6 +119,68 @@ enum class SuggestionStatus(val labelAr: String) {
     ACCEPTED("معتمد"),
     REJECTED("مرفوض"),
     EDITED("معدل ومعتمد")
+}
+
+data class CentralTermDefinition(
+    val canonicalTerm: String,
+    val definition: String = "",
+    val discipline: String = DisciplineCategory.LAW.name,
+    val conflictingVariants: List<String> = emptyList(),
+    val authoritativeSourceTitle: String? = null
+)
+
+data class MethodologyProfile(
+    val primaryMethodology: String = "",
+    val secondaryMethodologies: List<String> = emptyList(),
+    val discipline: String = DisciplineCategory.LAW.name,
+    val legalSystemOrMadhhab: String? = null,
+    val methodologyNotes: String? = null,
+    val centralTerms: List<CentralTermDefinition> = emptyList()
+) {
+    fun disciplineEnum(): DisciplineCategory = safeEnumValueOf(discipline, DisciplineCategory.LAW)
+}
+
+fun ResearchProject.toMethodologyProfile(
+    extraCentralTerms: List<CentralTermDefinition> = emptyList()
+): MethodologyProfile {
+    val parsedTerms = buildList {
+        addAll(extraCentralTerms)
+        val notes = methodologyNotes.orEmpty()
+        if (notes.isNotBlank()) {
+            notes.lines().forEach { line ->
+                val trimmed = line.trim()
+                val prefixes = listOf("مصطلح:", "المصطلح:", "term:")
+                val prefix = prefixes.firstOrNull { trimmed.startsWith(it, ignoreCase = true) }
+                if (prefix != null) {
+                    val body = trimmed.removePrefix(prefix).trim()
+                    val parts = body.split("=", ":", "—", "|").map { it.trim() }.filter { it.isNotEmpty() }
+                    val term = parts.firstOrNull().orEmpty()
+                    if (term.isNotBlank()) {
+                        val variantsRaw = parts.getOrNull(1).orEmpty()
+                        val variants = variantsRaw.split("،", ",").map { it.trim() }.filter { it.isNotBlank() && it != term }
+                        add(
+                            CentralTermDefinition(
+                                canonicalTerm = term,
+                                definition = parts.getOrNull(2).orEmpty(),
+                                discipline = discipline,
+                                conflictingVariants = variants,
+                                authoritativeSourceTitle = "ملف الهوية المنهجية"
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }.distinctBy { it.canonicalTerm.trim() }
+
+    return MethodologyProfile(
+        primaryMethodology = primaryMethodology,
+        secondaryMethodologies = secondaryMethodologies,
+        discipline = discipline,
+        legalSystemOrMadhhab = legalSystemOrMadhhab,
+        methodologyNotes = methodologyNotes,
+        centralTerms = parsedTerms
+    )
 }
 
 @Keep
@@ -60,6 +200,7 @@ data class ReviewSuggestion(
     val userId: String = "",
     val projectId: String = "",
     val sessionId: String = "",
+    val dimension: String = ReviewDimension.LANGUAGE.name,
     val scope: String = ReviewScope.PARAGRAPH.name,
     val targetRef: ReviewTargetRef = ReviewTargetRef(),
     val passageId: String = "",
@@ -70,15 +211,37 @@ data class ReviewSuggestion(
     val severity: String = ReviewSeverity.MINOR.name,
     val status: String = SuggestionStatus.PENDING.name,
     val researcherEditedText: String? = null,
+    val linkedFootnoteId: String? = null,
+    val linkedPassageId: String? = null,
+    val linkedGuideRuleId: String? = null,
+    val targetOutlineNodeId: String? = null,
+    val appliedRevisionId: String? = null,
+    val appliedDecisionLogId: String? = null,
     val createdAt: Timestamp? = null,
     val updatedAt: Timestamp? = null,
     val reviewedAt: Timestamp? = null
 ) {
     fun resolvedSuggestionId(): String = suggestionId.ifBlank { id }
     fun scopeEnum(): ReviewScope = safeEnumValueOf(scope, ReviewScope.PARAGRAPH)
+    fun dimensionEnum(): ReviewDimension =
+        ReviewDimension.fromRaw(dimension) ?: ReviewDimension.valueOf(defaultDimensionForIssue(issueType))
     fun issueTypeEnum(): LanguageIssueType = safeEnumValueOf(issueType, LanguageIssueType.CLARITY)
+    fun academicIssueTypeEnum(): AcademicIssueType? = AcademicIssueType.fromRaw(issueType)
+    fun resolvedIssueLabelAr(): String =
+        academicIssueTypeEnum()?.labelAr ?: issueTypeEnum().labelAr
+    fun resolvedIssueGroupAr(): String =
+        academicIssueTypeEnum()?.groupAr ?: issueTypeEnum().groupAr
     fun severityEnum(): ReviewSeverity = safeEnumValueOf(severity, ReviewSeverity.MINOR)
     fun statusEnum(): SuggestionStatus = safeEnumValueOf(status, SuggestionStatus.PENDING)
+    fun isGuideRuleUnverifiedNotice(): Boolean =
+        issueType == AcademicIssueType.GUIDE_RULE_UNVERIFIED.name
+    fun isUnverifiedSourceNotice(): Boolean =
+        issueType == AcademicIssueType.UNVERIFIED_AGAINST_SOURCE.name
+    fun isDirectTextPatchApplicable(sectionContent: String): Boolean {
+        if (dimensionEnum().isPartB && isGuideRuleUnverifiedNotice()) return false
+        if (originalText.isBlank() || proposedText.isBlank() || originalText == proposedText) return false
+        return sectionContent.contains(originalText) && !dimensionEnum().isPartB
+    }
 }
 
 @Keep
@@ -88,6 +251,7 @@ data class ReviewSession(
     val sessionId: String = "",
     val userId: String = "",
     val projectId: String = "",
+    val dimension: String = ReviewDimension.LANGUAGE.name,
     val scope: String = ReviewScope.PARAGRAPH.name,
     val targetRef: ReviewTargetRef = ReviewTargetRef(),
     val language: String = "AR",
@@ -99,6 +263,7 @@ data class ReviewSession(
     val aiInvoked: Boolean = false
 ) {
     fun resolvedSessionId(): String = sessionId.ifBlank { id }
+    fun dimensionEnum(): ReviewDimension = safeEnumValueOf(dimension, ReviewDimension.LANGUAGE)
     fun scopeEnum(): ReviewScope = safeEnumValueOf(scope, ReviewScope.PARAGRAPH)
     fun isCompleted(): Boolean = completedAt != null
 }
@@ -117,7 +282,8 @@ data class LanguageReviewOutput(
     val suggestions: List<ReviewSuggestion>,
     val outOfScopeNotices: List<OutOfScopeNotice> = emptyList(),
     val aiInvoked: Boolean = false,
-    val verificationNotice: String = ""
+    val verificationNotice: String = "",
+    val dimension: ReviewDimension = ReviewDimension.LANGUAGE
 )
 
 data class RawLanguageSuggestionCandidate(
@@ -127,7 +293,11 @@ data class RawLanguageSuggestionCandidate(
     val proposedText: String = "",
     val issueTypeRaw: String = "",
     val explanation: String = "",
-    val severityRaw: String = ""
+    val severityRaw: String = "",
+    val linkedFootnoteId: String? = null,
+    val linkedPassageId: String? = null,
+    val linkedGuideRuleId: String? = null,
+    val targetOutlineNodeId: String? = null
 )
 
 data class SectionTextUnit(
@@ -1138,6 +1308,7 @@ object LanguageStyleReviewEngine {
             userId = userId,
             projectId = projectId,
             sessionId = sessionId,
+            dimension = defaultDimensionForIssue(issueType.name),
             scope = scope.name,
             targetRef = ReviewTargetRef(
                 sectionId = sectionId,

@@ -21,6 +21,7 @@ import com.example.data.sources.LocalSourceStorage
 import com.example.data.sources.SourceDocumentProcessor
 import com.example.data.sources.SourceTextExtractionOutcome
 import com.example.data.sources.StoredSourceFile
+import com.example.domain.model.AcademicReviewEngine
 import com.example.domain.model.AiAssistanceMode
 import com.example.domain.model.AiDecision
 import com.example.domain.model.AiInterventionLog
@@ -66,6 +67,7 @@ import com.example.domain.model.LegalAnalysisSession
 import com.example.domain.model.LegalRetrievedHit
 import com.example.domain.model.LegalSourceClass
 import com.example.domain.model.LegalTemporalStatus
+import com.example.domain.model.MethodologyProfile
 import com.example.domain.model.OutOfScopeNotice
 import com.example.domain.model.OutlineLevel
 import com.example.domain.model.OutlineNode
@@ -80,6 +82,7 @@ import com.example.domain.model.ResearchProject
 import com.example.domain.model.ResearchSource
 import com.example.domain.model.RetrievalFilter
 import com.example.domain.model.RetrievalSession
+import com.example.domain.model.ReviewDimension
 import com.example.domain.model.ReviewScope
 import com.example.domain.model.ReviewSession
 import com.example.domain.model.ReviewSuggestion
@@ -104,6 +107,7 @@ import com.example.domain.model.SupervisorNoteType
 import com.example.domain.model.TunisianLegalEngine
 import com.example.domain.model.UniversityGuideDocument
 import com.example.domain.model.UniversityGuideRule
+import com.example.domain.model.toMethodologyProfile
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.Dispatchers
@@ -575,6 +579,9 @@ class WorkspaceViewModel(
     private val _selectedLanguageScope = MutableStateFlow(ReviewScope.SECTION)
     val selectedLanguageScope: StateFlow<ReviewScope> = _selectedLanguageScope.asStateFlow()
 
+    private val _selectedReviewDimension = MutableStateFlow(ReviewDimension.LANGUAGE)
+    val selectedReviewDimension: StateFlow<ReviewDimension> = _selectedReviewDimension.asStateFlow()
+
     private val _languageReviewOutOfScopeNotices = MutableStateFlow<List<OutOfScopeNotice>>(emptyList())
     val languageReviewOutOfScopeNotices: StateFlow<List<OutOfScopeNotice>> =
         _languageReviewOutOfScopeNotices.asStateFlow()
@@ -583,6 +590,11 @@ class WorkspaceViewModel(
         MutableStateFlow<AiActionState<LanguageReviewOutput>>(AiActionState.Idle)
     val languageReviewState: StateFlow<AiActionState<LanguageReviewOutput>> =
         _languageReviewState.asStateFlow()
+
+    private val _academicReviewState =
+        MutableStateFlow<AiActionState<LanguageReviewOutput>>(AiActionState.Idle)
+    val academicReviewState: StateFlow<AiActionState<LanguageReviewOutput>> =
+        _academicReviewState.asStateFlow()
 
     fun clearFeedback() {
         _message.value = null
@@ -3325,11 +3337,396 @@ class WorkspaceViewModel(
                 acceptedCount = acceptedCount,
                 rejectedCount = rejectedCount
             ).onSuccess {
-                _message.value = "تم إغلاق وتوثيق جلسة المراجعة اللغوية بنجاح."
+                _localReviewSessions.value = _localReviewSessions.value.map { s ->
+                    if (s.resolvedSessionId() == sessionId) {
+                        s.copy(
+                            suggestionsAccepted = acceptedCount,
+                            suggestionsRejected = rejectedCount,
+                            completedAt = com.google.firebase.Timestamp.now()
+                        )
+                    } else s
+                }
+                _message.value = "تم إغلاق وتوثيق جلسة المراجعة بنجاح."
             }.onFailure { err ->
                 _error.value = err.localizedMessage ?: "تعذّر إغلاق جلسة المراجعة."
             }
             _isBusy.value = false
+        }
+    }
+
+    // --- Prompt 8b: Academic Review Part B (Methodology, Science, Terminology, Structure, Guide Compliance) ---
+
+    fun setSelectedReviewDimension(dimension: ReviewDimension) {
+        _selectedReviewDimension.value = dimension
+    }
+
+    fun runMethodologyReview(
+        sectionId: String,
+        scope: ReviewScope = ReviewScope.SECTION,
+        useAiModel: Boolean = false,
+        profileOverride: MethodologyProfile? = null,
+        sectionsOverride: List<DocumentSection>? = null
+    ) {
+        val project = currentProjectOrDefault()
+        val allSections = withAppliedUnsavedDrafts(sectionsOverride ?: currentSectionsSnapshot())
+        val targetSections = allSections.filter { it.id == sectionId }.ifEmpty { allSections }
+        if (targetSections.isEmpty() || targetSections.all { it.content.isBlank() }) {
+            _academicReviewState.value = AiActionState.Error("لا يوجد نص مكتوب في المبحث المختار للمراجعة المنهجية.")
+            return
+        }
+        val profile = profileOverride ?: project.toMethodologyProfile()
+        launchPartBReview(
+            project = project,
+            dimension = ReviewDimension.METHODOLOGY,
+            scope = scope,
+            sections = targetSections,
+            targetSectionId = sectionId,
+            useAiModel = useAiModel,
+            offlineBlock = {
+                AcademicReviewEngine.reviewMethodology(
+                    project = project,
+                    profile = profile,
+                    sections = targetSections,
+                    targetSectionId = sectionId,
+                    scope = scope
+                )
+            },
+            aiBlock = {
+                aiService.reviewAcademicDimension(
+                    project = project,
+                    dimension = ReviewDimension.METHODOLOGY,
+                    scope = scope,
+                    sections = targetSections,
+                    targetSectionId = sectionId,
+                    profile = profile
+                )
+            }
+        )
+    }
+
+    fun runScientificReview(
+        sectionId: String,
+        scope: ReviewScope = ReviewScope.SECTION,
+        useAiModel: Boolean = false,
+        sectionsOverride: List<DocumentSection>? = null,
+        footnotesOverride: List<FootnoteRecord>? = null,
+        passagesOverride: List<SourcePassage>? = null,
+        sourcesOverride: List<SourceRecord>? = null
+    ) {
+        val project = currentProjectOrDefault()
+        val allSections = withAppliedUnsavedDrafts(sectionsOverride ?: currentSectionsSnapshot())
+        val targetSections = allSections.filter { it.id == sectionId }.ifEmpty { allSections }
+        if (targetSections.isEmpty() || targetSections.all { it.content.isBlank() }) {
+            _academicReviewState.value = AiActionState.Error("لا يوجد نص مكتوب في المبحث المختار للمراجعة العلمية.")
+            return
+        }
+        val footnotes = footnotesOverride ?: (footnotesState.value as? UiState.Success)?.data.orEmpty()
+        val passages = passagesOverride ?: (projectPassagesState.value as? UiState.Success)?.data.orEmpty()
+        val sources = sourcesOverride ?: (sourceRecordsState.value as? UiState.Success)?.data.orEmpty()
+        launchPartBReview(
+            project = project,
+            dimension = ReviewDimension.SCIENCE,
+            scope = scope,
+            sections = targetSections,
+            targetSectionId = sectionId,
+            useAiModel = useAiModel,
+            offlineBlock = {
+                AcademicReviewEngine.reviewScience(
+                    project = project,
+                    sections = targetSections,
+                    targetSectionId = sectionId,
+                    footnotes = footnotes,
+                    passages = passages,
+                    sources = sources,
+                    allSections = allSections,
+                    scope = scope
+                )
+            },
+            aiBlock = {
+                aiService.reviewAcademicDimension(
+                    project = project,
+                    dimension = ReviewDimension.SCIENCE,
+                    scope = scope,
+                    sections = targetSections,
+                    targetSectionId = sectionId,
+                    footnotes = footnotes,
+                    passages = passages,
+                    sources = sources
+                )
+            }
+        )
+    }
+
+    fun runTerminologyReview(
+        sectionId: String,
+        scope: ReviewScope = ReviewScope.SECTION,
+        useAiModel: Boolean = false,
+        profileOverride: MethodologyProfile? = null,
+        sectionsOverride: List<DocumentSection>? = null,
+        sourcesOverride: List<SourceRecord>? = null,
+        passagesOverride: List<SourcePassage>? = null
+    ) {
+        val project = currentProjectOrDefault()
+        val allSections = withAppliedUnsavedDrafts(sectionsOverride ?: currentSectionsSnapshot())
+        val targetSections = allSections.filter { it.id == sectionId }.ifEmpty { allSections }
+        if (targetSections.isEmpty() || targetSections.all { it.content.isBlank() }) {
+            _academicReviewState.value = AiActionState.Error("لا يوجد نص مكتوب في المبحث المختار للمراجعة الاصطلاحية.")
+            return
+        }
+        val profile = profileOverride ?: project.toMethodologyProfile()
+        val sources = sourcesOverride ?: (sourceRecordsState.value as? UiState.Success)?.data.orEmpty()
+        val passages = passagesOverride ?: (projectPassagesState.value as? UiState.Success)?.data.orEmpty()
+        launchPartBReview(
+            project = project,
+            dimension = ReviewDimension.TERMINOLOGY,
+            scope = scope,
+            sections = targetSections,
+            targetSectionId = sectionId,
+            useAiModel = useAiModel,
+            offlineBlock = {
+                AcademicReviewEngine.reviewTerminology(
+                    project = project,
+                    profile = profile,
+                    sections = targetSections,
+                    targetSectionId = sectionId,
+                    sources = sources,
+                    passages = passages,
+                    scope = scope
+                )
+            },
+            aiBlock = {
+                aiService.reviewAcademicDimension(
+                    project = project,
+                    dimension = ReviewDimension.TERMINOLOGY,
+                    scope = scope,
+                    sections = targetSections,
+                    targetSectionId = sectionId,
+                    profile = profile,
+                    sources = sources,
+                    passages = passages
+                )
+            }
+        )
+    }
+
+    fun runStructuralReview(
+        scope: ReviewScope = ReviewScope.FULL_RESEARCH,
+        targetSectionId: String? = null,
+        useAiModel: Boolean = false,
+        sectionsOverride: List<DocumentSection>? = null,
+        outlineNodesOverride: List<OutlineNode>? = null
+    ) {
+        val project = currentProjectOrDefault()
+        val allSections = withAppliedUnsavedDrafts(sectionsOverride ?: currentSectionsSnapshot())
+        val outlineNodes = outlineNodesOverride ?: (outlineState.value as? UiState.Success)?.data.orEmpty()
+        if (allSections.isEmpty() && outlineNodes.isEmpty()) {
+            _academicReviewState.value = AiActionState.Error("لا توجد مقاطع أو عناصر خطة للمراجعة الهيكلية.")
+            return
+        }
+        launchPartBReview(
+            project = project,
+            dimension = ReviewDimension.STRUCTURE,
+            scope = scope,
+            sections = allSections,
+            targetSectionId = targetSectionId,
+            useAiModel = useAiModel,
+            offlineBlock = {
+                AcademicReviewEngine.reviewStructure(
+                    project = project,
+                    sections = allSections,
+                    outlineNodes = outlineNodes,
+                    targetSectionId = targetSectionId,
+                    scope = scope
+                )
+            },
+            aiBlock = {
+                aiService.reviewAcademicDimension(
+                    project = project,
+                    dimension = ReviewDimension.STRUCTURE,
+                    scope = scope,
+                    sections = allSections,
+                    targetSectionId = targetSectionId,
+                    outlineNodes = outlineNodes
+                )
+            }
+        )
+    }
+
+    fun runGuideComplianceReview(
+        scope: ReviewScope = ReviewScope.FULL_RESEARCH,
+        useAiModel: Boolean = false,
+        sectionsOverride: List<DocumentSection>? = null,
+        outlineNodesOverride: List<OutlineNode>? = null,
+        footnotesOverride: List<FootnoteRecord>? = null,
+        extractedRulesOverride: List<ExtractedGuideRule>? = null,
+        guideRulesOverride: List<UniversityGuideRule>? = null
+    ) {
+        val project = currentProjectOrDefault()
+        val allSections = withAppliedUnsavedDrafts(sectionsOverride ?: currentSectionsSnapshot())
+        val outlineNodes = outlineNodesOverride ?: (outlineState.value as? UiState.Success)?.data.orEmpty()
+        val footnotes = footnotesOverride ?: (footnotesState.value as? UiState.Success)?.data.orEmpty()
+        val extractedRules = extractedRulesOverride ?: (extractedRulesState.value as? UiState.Success)?.data.orEmpty()
+        val legacyRules = guideRulesOverride ?: (guideRulesState.value as? UiState.Success)?.data.orEmpty()
+        val bibliography = derivedBibliography.value
+
+        launchPartBReview(
+            project = project,
+            dimension = ReviewDimension.GUIDE_COMPLIANCE,
+            scope = scope,
+            sections = allSections,
+            targetSectionId = null,
+            useAiModel = useAiModel,
+            offlineBlock = {
+                AcademicReviewEngine.reviewGuideCompliance(
+                    project = project,
+                    sections = allSections,
+                    outlineNodes = outlineNodes,
+                    footnotes = footnotes,
+                    bibliography = bibliography,
+                    extractedRules = extractedRules,
+                    legacyGuideRules = legacyRules,
+                    scope = scope
+                )
+            },
+            aiBlock = {
+                aiService.reviewAcademicDimension(
+                    project = project,
+                    dimension = ReviewDimension.GUIDE_COMPLIANCE,
+                    scope = scope,
+                    sections = allSections,
+                    outlineNodes = outlineNodes,
+                    footnotes = footnotes,
+                    bibliography = bibliography,
+                    extractedRules = extractedRules,
+                    legacyGuideRules = legacyRules
+                )
+            }
+        )
+    }
+
+    fun acceptAcademicAdvisorySuggestion(
+        suggestion: ReviewSuggestion,
+        editedText: String? = null
+    ) {
+        val cleanEdited = editedText?.trim()?.takeIf { it.isNotEmpty() }
+        val isEdited = cleanEdited != null && cleanEdited != suggestion.proposedText
+        val newStatus = if (isEdited) SuggestionStatus.EDITED else SuggestionStatus.ACCEPTED
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.acceptAdvisorySuggestionWithDecisionLog(
+                userId = currentUserId,
+                projectId = projectId,
+                suggestion = suggestion,
+                editedText = cleanEdited
+            ).onSuccess { logId ->
+                _localReviewSuggestions.value = _localReviewSuggestions.value.map { item ->
+                    if (item.resolvedSuggestionId() == suggestion.resolvedSuggestionId()) {
+                        item.copy(
+                            status = newStatus.name,
+                            researcherEditedText = if (isEdited) cleanEdited else null,
+                            appliedDecisionLogId = logId
+                        )
+                    } else item
+                }
+                _message.value = "تم تسجيل قرار الباحث في سجل النزاهة دون تعديل تلقائي للمتن."
+            }.onFailure { err ->
+                _error.value = err.localizedMessage ?: "تعذّر توثيق قرار الباحث."
+            }
+            _isBusy.value = false
+        }
+    }
+
+    private fun launchPartBReview(
+        project: ResearchProject,
+        dimension: ReviewDimension,
+        scope: ReviewScope,
+        sections: List<DocumentSection>,
+        targetSectionId: String?,
+        useAiModel: Boolean,
+        offlineBlock: () -> LanguageReviewOutput,
+        aiBlock: suspend () -> Result<LanguageReviewOutput>
+    ) {
+        _selectedReviewDimension.value = dimension
+        _selectedLanguageScope.value = scope
+
+        viewModelScope.launch {
+            _academicReviewState.value = AiActionState.Loading
+            val reviewResult = if (useAiModel) {
+                aiBlock()
+            } else {
+                Result.success(offlineBlock())
+            }
+
+            reviewResult.onSuccess { output ->
+                val saveRes = repository.saveAcademicReviewSessionAndSuggestions(
+                    userId = currentUserId,
+                    projectId = projectId,
+                    dimension = dimension,
+                    scope = output.scope,
+                    targetRef = output.targetRef,
+                    suggestions = output.suggestions,
+                    aiInvoked = output.aiInvoked,
+                    markCompletedOnCreate = false
+                )
+                val persistedSessionId = saveRes.getOrNull() ?: "local_sess_${System.currentTimeMillis()}"
+                val linkedSuggestions = output.suggestions.map {
+                    it.copy(sessionId = persistedSessionId, dimension = dimension.name)
+                }
+                _localReviewSuggestions.value = (linkedSuggestions + _localReviewSuggestions.value)
+                    .distinctBy { it.resolvedSuggestionId() }
+                _localReviewSessions.value = listOf(
+                    ReviewSession(
+                        id = persistedSessionId,
+                        sessionId = persistedSessionId,
+                        userId = currentUserId,
+                        projectId = projectId,
+                        dimension = dimension.name,
+                        scope = output.scope.name,
+                        targetRef = output.targetRef,
+                        language = LanguageStyleReviewEngine.LANGUAGE_AR,
+                        suggestionsGenerated = linkedSuggestions.size.toLong(),
+                        suggestionsAccepted = 0L,
+                        suggestionsRejected = 0L,
+                        aiInvoked = output.aiInvoked
+                    )
+                ) + _localReviewSessions.value
+
+                val warning = saveRes.exceptionOrNull()?.localizedMessage
+                _academicReviewState.value = AiActionState.Success(
+                    data = output.copy(suggestions = linkedSuggestions, dimension = dimension),
+                    logId = saveRes.getOrNull(),
+                    logWarning = warning
+                )
+                _message.value = if (linkedSuggestions.isEmpty()) {
+                    "اكتملت مراجعة ${dimension.labelAr} (${output.scope.labelAr}) دون ملاحظات جديدة."
+                } else {
+                    "تم رصد ${linkedSuggestions.size} ملاحظة في بُعد ${dimension.labelAr} (${output.scope.labelAr}) دون تعديل المتن أو الخطة."
+                }
+            }.onFailure { err ->
+                val aiErr = err as? RasheedAiException
+                _academicReviewState.value = AiActionState.Error(
+                    message = aiErr?.userMessage
+                        ?: err.localizedMessage
+                        ?: "تعذّر إتمام مراجعة ${dimension.labelAr}.",
+                    category = aiErr?.category
+                )
+            }
+        }
+    }
+
+    private fun currentProjectOrDefault(): ResearchProject =
+        (projectState.value as? UiState.Success)?.data
+            ?: ResearchProject(id = projectId, userId = currentUserId)
+
+    private fun currentSectionsSnapshot(): List<DocumentSection> =
+        (sectionsState.value as? UiState.Success)?.data.orEmpty()
+
+    private fun withAppliedUnsavedDrafts(sections: List<DocumentSection>): List<DocumentSection> {
+        val drafts = _unsavedSectionDrafts.value
+        if (drafts.isEmpty()) return sections
+        return sections.map { sec ->
+            val draft = drafts[sec.id]
+            if (draft != null) sec.copy(content = draft) else sec
         }
     }
 

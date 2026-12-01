@@ -625,13 +625,17 @@
     },
     "ReviewSuggestion": {
       "title": "ReviewSuggestion",
-      "description": "Non-destructive Arabic language and style review suggestion (Prompt 8a - Part A only) anchored to a section passage and offset.",
+      "description": "Non-destructive Arabic academic review suggestion (Prompt 8a Part A & Prompt 8b Part B) anchored to a section passage, offset, and dimension.",
       "type": "object",
       "properties": {
         "suggestionId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "userId": { "type": "string", "maxLength": 128 },
         "projectId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "sessionId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dimension": {
+          "type": "string",
+          "enum": ["LANGUAGE", "STYLE", "METHODOLOGY", "SCIENCE", "TERMINOLOGY", "STRUCTURE", "GUIDE_COMPLIANCE"]
+        },
         "scope": { "type": "string", "enum": ["SENTENCE", "PARAGRAPH", "SECTION", "CHAPTER", "FULL_RESEARCH"] },
         "targetRef": { "type": "object" },
         "passageId": { "type": "string", "maxLength": 160 },
@@ -642,13 +646,28 @@
           "enum": [
             "GRAMMAR", "MORPHOLOGY", "SPELLING", "PUNCTUATION", "SENTENCE_STRUCTURE",
             "CLARITY", "WORDINESS", "REPETITION", "TRANSITION", "COHESION",
-            "LITERAL_TRANSLATION", "ARTIFICIAL_CONSTRUCTION", "GENERIC_AI_STYLE"
+            "LITERAL_TRANSLATION", "ARTIFICIAL_CONSTRUCTION", "GENERIC_AI_STYLE",
+            "METHOD_MISSING", "METHOD_CONTRADICTION", "METHOD_UNDERUSED", "METHOD_OVERAPPLIED",
+            "UNSUPPORTED_CLAIM", "INTERNAL_CONTRADICTION", "CIRCULAR_REASONING",
+            "OVERGENERALIZATION", "POSSIBLE_MISATTRIBUTION", "UNVERIFIED_AGAINST_SOURCE",
+            "TERM_INCONSISTENCY", "TERM_IMPRECISION", "DISCIPLINE_MISMATCH", "TERM_PROJECTION",
+            "HEADING_CONTENT_MISMATCH", "CHAPTER_REDUNDANCY", "UNBALANCED_STRUCTURE",
+            "BROKEN_PROGRESSION", "MISSING_TRANSITION", "OUTLINE_DRIFT",
+            "GUIDE_REQUIRED_SECTION_MISSING", "GUIDE_PAGE_LIMIT_EXCEEDED",
+            "GUIDE_HEADING_FORMAT", "GUIDE_FOOTNOTE_FORMAT", "GUIDE_BIBLIOGRAPHY_FORMAT",
+            "GUIDE_RULE_UNVERIFIED"
           ]
         },
         "explanation": { "type": "string", "maxLength": 1000 },
         "severity": { "type": "string", "enum": ["MINOR", "MODERATE", "MAJOR"] },
         "status": { "type": "string", "enum": ["PENDING", "ACCEPTED", "REJECTED", "EDITED"] },
         "researcherEditedText": { "type": "string", "maxLength": 20000 },
+        "linkedFootnoteId": { "type": "string", "maxLength": 128 },
+        "linkedPassageId": { "type": "string", "maxLength": 160 },
+        "linkedGuideRuleId": { "type": "string", "maxLength": 128 },
+        "targetOutlineNodeId": { "type": "string", "maxLength": 128 },
+        "appliedRevisionId": { "type": "string", "maxLength": 128 },
+        "appliedDecisionLogId": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" },
         "reviewedAt": { "type": "string", "format": "date-time" }
@@ -661,12 +680,16 @@
     },
     "ReviewSession": {
       "title": "ReviewSession",
-      "description": "Audit log of an Arabic language and style review session (Prompt 8a - Part A). Immutable once completedAt is set.",
+      "description": "Audit log of an Arabic academic review session (Prompt 8a Part A & Prompt 8b Part B). Immutable once completedAt is set.",
       "type": "object",
       "properties": {
         "sessionId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "userId": { "type": "string", "maxLength": 128 },
         "projectId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dimension": {
+          "type": "string",
+          "enum": ["LANGUAGE", "STYLE", "METHODOLOGY", "SCIENCE", "TERMINOLOGY", "STRUCTURE", "GUIDE_COMPLIANCE"]
+        },
         "scope": { "type": "string", "enum": ["SENTENCE", "PARAGRAPH", "SECTION", "CHAPTER", "FULL_RESEARCH"] },
         "targetRef": { "type": "object" },
         "language": { "type": "string", "enum": ["AR"] },

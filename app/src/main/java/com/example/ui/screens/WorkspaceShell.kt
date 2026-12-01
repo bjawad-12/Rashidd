@@ -174,6 +174,8 @@ fun WorkspaceShell(
     val activeReviewSessions by viewModel.activeReviewSessions.collectAsStateWithLifecycle()
     val languageReviewOutOfScopeNotices by viewModel.languageReviewOutOfScopeNotices.collectAsStateWithLifecycle()
     val languageReviewState by viewModel.languageReviewState.collectAsStateWithLifecycle()
+    val selectedReviewDimension by viewModel.selectedReviewDimension.collectAsStateWithLifecycle()
+    val academicReviewState by viewModel.academicReviewState.collectAsStateWithLifecycle()
 
     LaunchedEffect(message, error) {
         val text = error ?: message
@@ -767,7 +769,52 @@ fun WorkspaceShell(
                                             },
                                             onRejectSuggestion = viewModel::rejectLanguageSuggestion,
                                             onCompleteSession = viewModel::completeLanguageReviewSession,
-                                            onOpenEditor = { currentModule = WorkspaceModule.EDITOR }
+                                            onOpenEditor = { currentModule = WorkspaceModule.EDITOR },
+                                            selectedDimension = selectedReviewDimension,
+                                            academicReviewState = academicReviewState,
+                                            footnotes = footnotes,
+                                            passages = indexedPassages,
+                                            extractedGuideRules = extractedGuideRules,
+                                            legacyGuideRules = guideRules,
+                                            onSelectDimension = viewModel::setSelectedReviewDimension,
+                                            onRunMethodologyReview = { secId, scopeSel, useAi ->
+                                                viewModel.runMethodologyReview(
+                                                    sectionId = secId,
+                                                    scope = scopeSel,
+                                                    useAiModel = useAi
+                                                )
+                                            },
+                                            onRunScientificReview = { secId, scopeSel, useAi ->
+                                                viewModel.runScientificReview(
+                                                    sectionId = secId,
+                                                    scope = scopeSel,
+                                                    useAiModel = useAi
+                                                )
+                                            },
+                                            onRunTerminologyReview = { secId, scopeSel, useAi ->
+                                                viewModel.runTerminologyReview(
+                                                    sectionId = secId,
+                                                    scope = scopeSel,
+                                                    useAiModel = useAi
+                                                )
+                                            },
+                                            onRunStructuralReview = { scopeSel, secId, useAi ->
+                                                viewModel.runStructuralReview(
+                                                    scope = scopeSel,
+                                                    targetSectionId = secId,
+                                                    useAiModel = useAi
+                                                )
+                                            },
+                                            onRunGuideComplianceReview = { scopeSel, useAi ->
+                                                viewModel.runGuideComplianceReview(
+                                                    scope = scopeSel,
+                                                    useAiModel = useAi
+                                                )
+                                            },
+                                            onAcceptAdvisorySuggestion = viewModel::acceptAcademicAdvisorySuggestion,
+                                            onOpenFootnotes = { currentModule = WorkspaceModule.FOOTNOTES },
+                                            onOpenSources = { currentModule = WorkspaceModule.SOURCES },
+                                            onOpenUniversityGuide = { currentModule = WorkspaceModule.UNIVERSITY_GUIDE }
                                         )
 
                                         WorkspaceModule.INTEGRITY_REVIEW -> IntegrityAndReviewModule(
