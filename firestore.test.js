@@ -2795,4 +2795,354 @@ test("Prompt 8b Test 15: No suggestion can transition to ACCEPTED without a corr
   await assertSucceeds(logBatch.commit());
 });
 
+test("Prompt 9 Test 13: integrity_checks and integrity_issues are scoped to project owner and enforce warningOnly", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  const projRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("projects")
+    .doc("proj_integrity_13");
+  await assertSucceeds(projRef.set(validProjectPayload(ALICE_UID)));
+
+  // Owner can create integrity_check
+  await assertSucceeds(
+    projRef.collection("integrity_checks").doc("chk_1").set({
+      checkId: "chk_1",
+      userId: ALICE_UID,
+      projectId: "proj_integrity_13",
+      checkType: "CITATION_INSPECTION",
+      similarityThreshold: 0.65,
+      totalIssues: 1,
+      totalCandidates: 0,
+      summaryAr: "فحص التوثيق والحواشي",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Owner can create integrity_issue with warningOnly=true
+  await assertSucceeds(
+    projRef.collection("integrity_issues").doc("iss_1").set({
+      issueId: "iss_1",
+      userId: ALICE_UID,
+      projectId: "proj_integrity_13",
+      checkId: "chk_1",
+      issueType: "MISSING_PAGE_REFERENCE",
+      severity: "MEDIUM",
+      sectionId: "sec_1",
+      sectionTitle: "المبحث الأول",
+      descriptionAr: "الحاشية مرتبطة بمصدر لكنها تفتقر إلى رقم الصفحة.",
+      status: "OPEN",
+      warningOnly: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // warningOnly=false MUST FAIL
+  await assertFails(
+    projRef.collection("integrity_issues").doc("iss_bad").set({
+      issueId: "iss_bad",
+      userId: ALICE_UID,
+      projectId: "proj_integrity_13",
+      checkId: "chk_1",
+      issueType: "MISSING_PAGE_REFERENCE",
+      severity: "HIGH",
+      descriptionAr: "وصف",
+      status: "OPEN",
+      warningOnly: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Owner can update issue status only
+  await assertSucceeds(
+    projRef.collection("integrity_issues").doc("iss_1").update({
+      status: "REVIEWED",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Bob cannot read or write Alice's integrity_checks or integrity_issues
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("projects").doc("proj_integrity_13").collection("integrity_checks").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("projects").doc("proj_integrity_13").collection("integrity_issues").get()
+  );
+});
+
+test("Prompt 9 Test 14: similarity_candidates rejects writes referencing non-existent sourcePassage and rejects PLAGIARISM label", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  const projRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("projects")
+    .doc("proj_sim_14");
+  await assertSucceeds(projRef.set(validProjectPayload(ALICE_UID)));
+
+  // Seed source + real passage
+  const srcRef = projRef.collection("sources").doc("src_sim_1");
+  await assertSucceeds(
+    srcRef.set({
+      userId: ALICE_UID,
+      projectId: "proj_sim_14",
+      sourceId: "src_sim_1",
+      discoveryMethod: "UPLOADED_FILE",
+      sourceRole: "PRIMARY_SOURCE",
+      author: "د. محمد علي",
+      title: "الالتزامات في القانون التونسي",
+      pageCount: 10,
+      sourceType: "LEGAL_BOOK",
+      language: "العربية",
+      verificationStatus: "verified",
+      extractionStatus: "extracted",
+      hasOcrPages: false,
+      collections: [],
+      tags: [],
+      fieldOrigins: {},
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    srcRef.collection("passages").doc("psg_real_1").set({
+      passageId: "psg_real_1",
+      userId: ALICE_UID,
+      projectId: "proj_sim_14",
+      sourceId: "src_sim_1",
+      documentTitle: "الالتزامات في القانون التونسي",
+      pageNumber: 12,
+      startOffset: 0,
+      endOffset: 90,
+      text: "يقوم العقد في القانون المدني على تطابق الإرادتين وتوفر الرضا الصحيح.",
+      keywords: ["العقد", "القانون", "المدني", "تطابق", "الارادتين", "الرضا"],
+      documentType: "LEGAL_BOOK",
+      sourceRole: "PRIMARY_SOURCE",
+      author: "د. محمد علي",
+      language: "العربية",
+      researchDomain: "LEGAL",
+      verificationStatus: "verified",
+      versionNumber: 1,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Valid candidate referencing psg_real_1 SUCCEEDS
+  await assertSucceeds(
+    projRef.collection("similarity_candidates").doc("cand_valid").set({
+      candidateId: "cand_valid",
+      userId: ALICE_UID,
+      projectId: "proj_sim_14",
+      checkId: "chk_sim_1",
+      manuscriptParagraphRef: {
+        sectionId: "sec_1",
+        sectionTitle: "المبحث الأول",
+        paragraphIndex: 0,
+        charStart: 0,
+        charEnd: 75,
+      },
+      manuscriptExcerpt: "يقوم العقد في القانون المدني على تطابق الإرادتين.",
+      sourcePassageId: "psg_real_1",
+      sourceId: "src_sim_1",
+      sourceTitle: "الالتزامات في القانون التونسي",
+      sourcePageNumber: 12,
+      sourceExcerpt: "يقوم العقد في القانون المدني على تطابق الإرادتين وتوفر الرضا الصحيح.",
+      similarityScore: 0.78,
+      overlapLength: 48,
+      classification: "SUSPICIOUS_PARAPHRASE",
+      matchedTokens: ["العقد", "القانون", "المدني"],
+      createdAt: now,
+    })
+  );
+
+  // Non-existent passageId MUST FAIL
+  await assertFails(
+    projRef.collection("similarity_candidates").doc("cand_missing_psg").set({
+      candidateId: "cand_missing_psg",
+      userId: ALICE_UID,
+      projectId: "proj_sim_14",
+      checkId: "chk_sim_1",
+      manuscriptParagraphRef: {
+        sectionId: "sec_1",
+        sectionTitle: "المبحث الأول",
+        paragraphIndex: 0,
+        charStart: 0,
+        charEnd: 40,
+      },
+      manuscriptExcerpt: "مقتطف",
+      sourcePassageId: "nonexistent_passage_id",
+      sourceId: "src_sim_1",
+      sourceTitle: "الالتزامات في القانون التونسي",
+      sourcePageNumber: 12,
+      sourceExcerpt: "مقتطف مصدري",
+      similarityScore: 0.80,
+      overlapLength: 30,
+      classification: "SUSPICIOUS_PARAPHRASE",
+      matchedTokens: ["العقد"],
+      createdAt: now,
+    })
+  );
+
+  // Classification PLAGIARISM MUST FAIL
+  await assertFails(
+    projRef.collection("similarity_candidates").doc("cand_plag").set({
+      candidateId: "cand_plag",
+      userId: ALICE_UID,
+      projectId: "proj_sim_14",
+      checkId: "chk_sim_1",
+      manuscriptParagraphRef: {
+        sectionId: "sec_1",
+        sectionTitle: "المبحث الأول",
+        paragraphIndex: 0,
+        charStart: 0,
+        charEnd: 40,
+      },
+      manuscriptExcerpt: "مقتطف",
+      sourcePassageId: "psg_real_1",
+      sourceId: "src_sim_1",
+      sourceTitle: "الالتزامات في القانون التونسي",
+      sourcePageNumber: 12,
+      sourceExcerpt: "مقتطف مصدري",
+      similarityScore: 0.90,
+      overlapLength: 30,
+      classification: "PLAGIARISM",
+      matchedTokens: ["العقد"],
+      createdAt: now,
+    })
+  );
+});
+
+test("Prompt 9 Test 15: ownership_tests allow owner CRUD with required disclaimer and reject cross-user/unauth/grade fields", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const now = new Date(Date.now() - 2000);
+
+  const projRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("projects")
+    .doc("proj_own_15");
+  await assertSucceeds(projRef.set(validProjectPayload(ALICE_UID)));
+
+  const validOwnership = {
+    testId: "own_1",
+    userId: ALICE_UID,
+    projectId: "proj_own_15",
+    sectionId: "sec_1",
+    sectionTitle: "المبحث الأول: التراضي",
+    questionsAndAnswers: [
+      {
+        questionIndex: 0,
+        questionAr: "لماذا اخترت هذا المنهج/المقاربة هنا؟",
+        answer: "لأن طبيعة المقارنة بين الفصل 2 والفقه المالكي تتطلب المنهج المقارن.",
+      },
+    ],
+    disclaimerAr: "أداة تعليمية للاستعداد للمناقشة — ليست اختباراً لأصالة التأليف",
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Owner create succeeds
+  await assertSucceeds(projRef.collection("ownership_tests").doc("own_1").set(validOwnership));
+
+  // Unauthenticated and cross-user reads/writes FAIL
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("projects").doc("proj_own_15").collection("ownership_tests").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("projects").doc("proj_own_15").collection("ownership_tests").doc("own_1").get()
+  );
+
+  // Reject any grade or authorship score field
+  await assertFails(
+    projRef.collection("ownership_tests").doc("own_graded").set({
+      ...validOwnership,
+      testId: "own_graded",
+      grade: 95,
+    })
+  );
+
+  // Owner update succeeds
+  await assertSucceeds(
+    projRef.collection("ownership_tests").doc("own_1").update({
+      sectionTitle: "المبحث الأول: التراضي الإلكتروني",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Owner delete succeeds
+  await assertSucceeds(projRef.collection("ownership_tests").doc("own_1").delete());
+});
+
+test("Prompt 9 Test 16 & 17: ai_logs records all Prompt 9 audit fields, is immutable after decision, and cannot be deleted", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  const projRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("projects")
+    .doc("proj_ailog_16");
+  await assertSucceeds(projRef.set(validProjectPayload(ALICE_UID)));
+
+  const logRef = projRef.collection("ai_logs").doc("log_p9_1");
+  await assertSucceeds(
+    logRef.set({
+      interventionId: "log_p9_1",
+      userId: ALICE_UID,
+      projectId: "proj_ailog_16",
+      sectionId: "sec_1",
+      targetSectionId: "sec_1",
+      assistanceMode: "ANALYTICAL_ASSIST",
+      interventionType: "LEGAL_ANALYSIS",
+      taskLabel: "تحليل قانوني تونسي",
+      researcherInstruction: "تحليل الفصل 242 م.ا.ع",
+      originalText: "العقد شريعة المتعاقدين",
+      suggestedText: "ينص الفصل 242 من مجلة الالتزامات والعقود على القوة الملزمة للعقد.",
+      aiSuggestion: "ينص الفصل 242 من مجلة الالتزامات والعقود على القوة الملزمة للعقد.",
+      decision: "PENDING",
+      modelName: "gemini-3.8-flash",
+      logged: true,
+      timestamp: now,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Transition from PENDING to EDITED_ACCEPTED succeeds
+  await assertSucceeds(
+    logRef.update({
+      decision: "EDITED_ACCEPTED",
+      researcherEdit: "ينص الفصل 242 م.ا.ع على القوة الملزمة للاتفاق.",
+      acceptedText: "ينص الفصل 242 م.ا.ع على القوة الملزمة للاتفاق.",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Immutable once decision != PENDING: further updates MUST FAIL
+  await assertFails(
+    logRef.update({
+      decision: "REJECTED",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Append-only: delete MUST FAIL even for owner or Bob
+  await assertFails(logRef.delete());
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("projects").doc("proj_ailog_16").collection("ai_logs").doc("log_p9_1").delete()
+  );
+});
+
+
 

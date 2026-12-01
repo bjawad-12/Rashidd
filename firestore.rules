@@ -102,6 +102,9 @@ service cloud.firestore {
              validOptString(data, 'methodologyNotes', 3000) &&
              validOptString(data, 'initialPrimarySources', 3000) &&
              validOptString(data, 'lastOpenedSectionTitle', 240) &&
+             (!('similarityThreshold' in data) || (data.similarityThreshold is number && data.similarityThreshold >= 0.1 && data.similarityThreshold <= 0.99)) &&
+             (!('commonPhrases' in data) || (data.commonPhrases is list && data.commonPhrases.size() <= 100)) &&
+             (!('excludedSources' in data) || (data.excludedSources is list && data.excludedSources.size() <= 200)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -732,6 +735,15 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidAiInterventionType(val) {
+      return val in [
+        'LANGUAGE_REVIEW', 'STYLE_REVIEW', 'METHODOLOGY_REVIEW', 'SCIENCE_REVIEW',
+        'TERMINOLOGY_REVIEW', 'STRUCTURE_REVIEW', 'GUIDE_COMPLIANCE',
+        'LEGAL_ANALYSIS', 'ISLAMIC_ANALYSIS', 'COMPARATIVE_ANALYSIS',
+        'PREVIOUS_STUDIES_ANALYSIS', 'RESEARCH_QUESTION_REVIEW'
+      ];
+    }
+
     function isValidAiInterventionLog(data, userId, projectId) {
       return data.userId is string && data.userId == userId &&
              data.projectId is string && data.projectId == projectId &&
@@ -739,9 +751,107 @@ service cloud.firestore {
              data.taskLabel is string && data.taskLabel.size() >= 1 && data.taskLabel.size() <= 200 &&
              data.originalText is string && data.originalText.size() <= 50000 &&
              data.suggestedText is string && data.suggestedText.size() <= 50000 &&
-             data.decision is string && data.decision in ['PENDING', 'ACCEPTED', 'MODIFIED', 'REJECTED'] &&
+             data.decision is string && data.decision in ['PENDING', 'ACCEPTED', 'MODIFIED', 'EDITED_ACCEPTED', 'REJECTED'] &&
              validOptString(data, 'sectionId', 128) &&
+             validOptString(data, 'targetSectionId', 128) &&
+             validOptString(data, 'interventionId', 128) &&
+             (!('interventionType' in data) || (data.interventionType is string && isValidAiInterventionType(data.interventionType))) &&
+             validOptString(data, 'researcherInstruction', 2000) &&
+             validOptString(data, 'aiSuggestion', 50000) &&
+             validOptString(data, 'researcherEdit', 50000) &&
+             validOptString(data, 'acceptedText', 50000) &&
+             validOptString(data, 'modelName', 120) &&
+             (!('logged' in data) || data.logged is bool) &&
+             (!('timestamp' in data) || (data.timestamp is timestamp && data.timestamp <= request.time)) &&
              validOptString(data, 'rationale', 4000) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidIntegrityCheck(data, userId, projectId, checkId) {
+      return data.userId == userId &&
+             data.projectId == projectId &&
+             data.checkId == checkId &&
+             data.checkType in ['CITATION_INSPECTION', 'SIMILARITY_DETECTION', 'FULL_INTEGRITY_AUDIT'] &&
+             data.similarityThreshold is number && data.similarityThreshold >= 0.1 && data.similarityThreshold <= 0.99 &&
+             data.totalIssues is int && data.totalIssues >= 0 && data.totalIssues <= 10000 &&
+             data.totalCandidates is int && data.totalCandidates >= 0 && data.totalCandidates <= 10000 &&
+             data.summaryAr is string && data.summaryAr.size() <= 4000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidIntegrityIssue(data, userId, projectId, issueId) {
+      return data.userId == userId &&
+             data.projectId == projectId &&
+             data.issueId == issueId &&
+             data.checkId is string && isValidId(data.checkId) &&
+             data.issueType in [
+               'QUOTATION_WITHOUT_CITATION', 'CITATION_WITHOUT_SOURCE',
+               'MISSING_PAGE_REFERENCE', 'INCOMPLETE_BIBLIOGRAPHIC_INFO',
+               'PARAPHRASE_TOO_CLOSE', 'CLAIM_WITHOUT_EVIDENCE', 'INCONSISTENT_ATTRIBUTION'
+             ] &&
+             data.severity in ['LOW', 'MEDIUM', 'HIGH'] &&
+             validOptString(data, 'sectionId', 128) &&
+             validOptString(data, 'sectionTitle', 240) &&
+             (!('paragraphIndex' in data) || (data.paragraphIndex is int && data.paragraphIndex >= 0 && data.paragraphIndex <= 100000)) &&
+             (!('charStart' in data) || (data.charStart is int && data.charStart >= 0 && data.charStart <= 500000)) &&
+             (!('charEnd' in data) || (data.charEnd is int && data.charEnd >= 0 && data.charEnd <= 500000)) &&
+             validOptString(data, 'excerpt', 1000) &&
+             validOptString(data, 'footnoteId', 128) &&
+             validOptString(data, 'sourceId', 128) &&
+             validOptString(data, 'passageId', 160) &&
+             data.descriptionAr is string && data.descriptionAr.size() >= 1 && data.descriptionAr.size() <= 2000 &&
+             validOptString(data, 'recommendationAr', 1000) &&
+             data.status in ['OPEN', 'REVIEWED', 'DISMISSED'] &&
+             data.warningOnly == true &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidManuscriptParagraphRef(ref) {
+      return ref is map &&
+             ref.keys().hasAll(['sectionId', 'sectionTitle', 'paragraphIndex', 'charStart', 'charEnd']) &&
+             ref.keys().hasOnly(['sectionId', 'sectionTitle', 'paragraphIndex', 'charStart', 'charEnd']) &&
+             ref.sectionId is string && ref.sectionId.size() >= 1 && ref.sectionId.size() <= 128 &&
+             ref.sectionTitle is string && ref.sectionTitle.size() <= 240 &&
+             ref.paragraphIndex is int && ref.paragraphIndex >= 0 && ref.paragraphIndex <= 100000 &&
+             ref.charStart is int && ref.charStart >= 0 && ref.charStart <= 500000 &&
+             ref.charEnd is int && ref.charEnd >= ref.charStart && ref.charEnd <= 500000;
+    }
+
+    function isValidSimilarityCandidate(data, userId, projectId, candidateId) {
+      return data.userId == userId &&
+             data.projectId == projectId &&
+             data.candidateId == candidateId &&
+             data.checkId is string && isValidId(data.checkId) &&
+             isValidManuscriptParagraphRef(data.manuscriptParagraphRef) &&
+             data.manuscriptExcerpt is string && data.manuscriptExcerpt.size() >= 1 && data.manuscriptExcerpt.size() <= 2000 &&
+             data.sourcePassageId is string && data.sourcePassageId.size() >= 1 && data.sourcePassageId.size() <= 160 &&
+             data.sourceId is string && isValidId(data.sourceId) &&
+             data.sourceTitle is string && data.sourceTitle.size() >= 1 && data.sourceTitle.size() <= 300 &&
+             data.sourcePageNumber is int && data.sourcePageNumber >= 1 && data.sourcePageNumber <= 20000 &&
+             data.sourceExcerpt is string && data.sourceExcerpt.size() >= 1 && data.sourceExcerpt.size() <= 2000 &&
+             data.similarityScore is number && data.similarityScore >= 0.0 && data.similarityScore <= 1.0 &&
+             data.overlapLength is int && data.overlapLength >= 0 && data.overlapLength <= 20000 &&
+             data.classification in [
+               'LEGITIMATE_QUOTE', 'PROPER_PARAPHRASE',
+               'SUSPICIOUS_PARAPHRASE', 'VERBATIM_UNCITED', 'COMMON_PHRASE'
+             ] &&
+             data.matchedTokens is list && data.matchedTokens.size() <= 40 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             exists(/databases/$(database)/documents/users/$(userId)/projects/$(projectId)/sources/$(data.sourceId)/passages/$(data.sourcePassageId));
+    }
+
+    function isValidOwnershipTest(data, userId, projectId, testId) {
+      return data.userId == userId &&
+             data.projectId == projectId &&
+             data.testId == testId &&
+             data.sectionId is string && data.sectionId.size() >= 1 && data.sectionId.size() <= 128 &&
+             data.sectionTitle is string && data.sectionTitle.size() >= 1 && data.sectionTitle.size() <= 240 &&
+             data.questionsAndAnswers is list && data.questionsAndAnswers.size() >= 1 && data.questionsAndAnswers.size() <= 10 &&
+             data.disclaimerAr == 'أداة تعليمية للاستعداد للمناقشة — ليست اختباراً لأصالة التأليف' &&
+             (!('completedAt' in data) || data.completedAt == null || (data.completedAt is timestamp && data.completedAt <= request.time)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -804,7 +914,8 @@ service cloud.firestore {
                            'department', 'researchTopic', 'initialProblematic', 'temporalScope',
                            'spatialScope', 'primaryMethodology', 'secondaryMethodologies',
                            'methodologyNotes', 'language', 'initialPrimarySources', 'status',
-                           'lastOpenedSectionTitle', 'createdAt', 'updatedAt'
+                           'lastOpenedSectionTitle', 'similarityThreshold', 'commonPhrases',
+                           'excludedSources', 'createdAt', 'updatedAt'
                          ]) &&
                          isValidResearchProject(incoming(), userId);
 
@@ -819,7 +930,8 @@ service cloud.firestore {
                            'department', 'researchTopic', 'initialProblematic', 'temporalScope',
                            'spatialScope', 'primaryMethodology', 'secondaryMethodologies',
                            'methodologyNotes', 'language', 'initialPrimarySources', 'status',
-                           'lastOpenedSectionTitle', 'updatedAt'
+                           'lastOpenedSectionTitle', 'similarityThreshold', 'commonPhrases',
+                           'excludedSources', 'updatedAt'
                          ]);
 
         allow delete: if isOwner(userId) && isValidId(projectId);
@@ -1308,7 +1420,7 @@ service cloud.firestore {
           }
         }
 
-        // 9. AI Intervention Logs
+        // 9. AI Intervention Logs (Append-only; immutable once researcher decision recorded)
         match /ai_logs/{logId} {
           allow get: if isOwner(userId) && isValidId(logId);
           allow list: if isOwner(userId);
@@ -1323,24 +1435,28 @@ service cloud.firestore {
                              'createdAt', 'updatedAt'
                            ]) &&
                            incoming().keys().hasOnly([
-                             'userId', 'projectId', 'sectionId', 'assistanceMode',
-                             'taskLabel', 'originalText', 'suggestedText', 'rationale',
-                             'decision', 'createdAt', 'updatedAt'
+                             'interventionId', 'userId', 'projectId', 'sectionId',
+                             'targetSectionId', 'assistanceMode', 'interventionType',
+                             'taskLabel', 'researcherInstruction', 'originalText',
+                             'suggestedText', 'aiSuggestion', 'researcherEdit',
+                             'acceptedText', 'rationale', 'decision', 'modelName',
+                             'logged', 'timestamp', 'createdAt', 'updatedAt'
                            ]) &&
                            projectExists(userId, projectId);
 
           allow update: if isOwner(userId) &&
                            isValidId(projectId) &&
                            isValidId(logId) &&
+                           existing().decision == 'PENDING' &&
                            isValidAiInterventionLog(incoming(), userId, projectId) &&
                            incoming().userId == existing().userId &&
                            incoming().projectId == existing().projectId &&
                            incoming().createdAt == existing().createdAt &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
-                             'decision', 'updatedAt'
+                             'decision', 'researcherEdit', 'acceptedText', 'updatedAt'
                            ]);
 
-          allow delete: if isOwner(userId) && isValidId(logId);
+          allow delete: if false;
         }
 
         // 10. Traceable Retrieval & RAG Sessions (Prompt 4)
@@ -1662,6 +1778,140 @@ service cloud.firestore {
                            ]);
 
           allow delete: if isOwner(userId) && isValidId(sessionId);
+        }
+
+        // 17. Academic Integrity Checks (Prompt 9 — الباب 18)
+        match /integrity_checks/{checkId} {
+          allow get: if isOwner(userId) && isValidId(checkId);
+          allow list: if isOwner(userId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(checkId) &&
+                           projectExists(userId, projectId) &&
+                           incoming().keys().hasAll([
+                             'checkId', 'userId', 'projectId', 'checkType',
+                             'similarityThreshold', 'totalIssues', 'totalCandidates',
+                             'summaryAr', 'createdAt', 'updatedAt'
+                           ]) &&
+                           incoming().keys().hasOnly([
+                             'checkId', 'userId', 'projectId', 'checkType',
+                             'similarityThreshold', 'totalIssues', 'totalCandidates',
+                             'summaryAr', 'createdAt', 'updatedAt'
+                           ]) &&
+                           isValidIntegrityCheck(incoming(), userId, projectId, checkId);
+
+          allow update: if false;
+          allow delete: if isOwner(userId) && isValidId(checkId);
+        }
+
+        // 18. Citation & Integrity Issues (Prompt 9 — warnings only)
+        match /integrity_issues/{issueId} {
+          allow get: if isOwner(userId) && isValidId(issueId);
+          allow list: if isOwner(userId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(issueId) &&
+                           projectExists(userId, projectId) &&
+                           incoming().keys().hasAll([
+                             'issueId', 'userId', 'projectId', 'checkId',
+                             'issueType', 'severity', 'descriptionAr',
+                             'status', 'warningOnly', 'createdAt', 'updatedAt'
+                           ]) &&
+                           incoming().keys().hasOnly([
+                             'issueId', 'userId', 'projectId', 'checkId',
+                             'issueType', 'severity', 'sectionId', 'sectionTitle',
+                             'paragraphIndex', 'charStart', 'charEnd', 'excerpt',
+                             'footnoteId', 'sourceId', 'passageId', 'descriptionAr',
+                             'recommendationAr', 'status', 'warningOnly',
+                             'createdAt', 'updatedAt'
+                           ]) &&
+                           isValidIntegrityIssue(incoming(), userId, projectId, issueId);
+
+          allow update: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(issueId) &&
+                           isValidIntegrityIssue(incoming(), userId, projectId, issueId) &&
+                           incoming().userId == existing().userId &&
+                           incoming().projectId == existing().projectId &&
+                           incoming().issueId == existing().issueId &&
+                           incoming().checkId == existing().checkId &&
+                           incoming().issueType == existing().issueType &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'status', 'updatedAt'
+                           ]);
+
+          allow delete: if isOwner(userId) && isValidId(issueId);
+        }
+
+        // 19. Similarity Candidates against Researcher's Own Library (Prompt 9)
+        match /similarity_candidates/{candidateId} {
+          allow get: if isOwner(userId) && isValidId(candidateId);
+          allow list: if isOwner(userId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(candidateId) &&
+                           projectExists(userId, projectId) &&
+                           incoming().keys().hasAll([
+                             'candidateId', 'userId', 'projectId', 'checkId',
+                             'manuscriptParagraphRef', 'manuscriptExcerpt',
+                             'sourcePassageId', 'sourceId', 'sourceTitle',
+                             'sourcePageNumber', 'sourceExcerpt',
+                             'similarityScore', 'overlapLength', 'classification',
+                             'matchedTokens', 'createdAt'
+                           ]) &&
+                           incoming().keys().hasOnly([
+                             'candidateId', 'userId', 'projectId', 'checkId',
+                             'manuscriptParagraphRef', 'manuscriptExcerpt',
+                             'sourcePassageId', 'sourceId', 'sourceTitle',
+                             'sourcePageNumber', 'sourceExcerpt',
+                             'similarityScore', 'overlapLength', 'classification',
+                             'matchedTokens', 'createdAt'
+                           ]) &&
+                           isValidSimilarityCandidate(incoming(), userId, projectId, candidateId);
+
+          allow update: if false;
+          allow delete: if isOwner(userId) && isValidId(candidateId);
+        }
+
+        // 20. Optional Researcher Ownership / Discussion Prep Tests (Prompt 9)
+        match /ownership_tests/{testId} {
+          allow get: if isOwner(userId) && isValidId(testId);
+          allow list: if isOwner(userId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(testId) &&
+                           projectExists(userId, projectId) &&
+                           incoming().keys().hasAll([
+                             'testId', 'userId', 'projectId', 'sectionId',
+                             'sectionTitle', 'questionsAndAnswers', 'disclaimerAr',
+                             'createdAt', 'updatedAt'
+                           ]) &&
+                           incoming().keys().hasOnly([
+                             'testId', 'userId', 'projectId', 'sectionId',
+                             'sectionTitle', 'questionsAndAnswers', 'disclaimerAr',
+                             'completedAt', 'createdAt', 'updatedAt'
+                           ]) &&
+                           isValidOwnershipTest(incoming(), userId, projectId, testId);
+
+          allow update: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(testId) &&
+                           isValidOwnershipTest(incoming(), userId, projectId, testId) &&
+                           incoming().userId == existing().userId &&
+                           incoming().projectId == existing().projectId &&
+                           incoming().testId == existing().testId &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'sectionId', 'sectionTitle', 'questionsAndAnswers',
+                             'completedAt', 'updatedAt'
+                           ]);
+
+          allow delete: if isOwner(userId) && isValidId(testId);
         }
       }
     }

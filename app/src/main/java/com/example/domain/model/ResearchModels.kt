@@ -126,7 +126,23 @@ enum class AiDecision(val labelAr: String) {
     PENDING("بانتظار قرار الباحث"),
     ACCEPTED("معتمد"),
     MODIFIED("معتمد مع تعديل"),
+    EDITED_ACCEPTED("معتمد مع تعديل الباحث"),
     REJECTED("مرفوض")
+}
+
+enum class AiInterventionType(val labelAr: String) {
+    LANGUAGE_REVIEW("مراجعة لغوية"),
+    STYLE_REVIEW("مراجعة أسلوبية"),
+    METHODOLOGY_REVIEW("مراجعة منهجية"),
+    SCIENCE_REVIEW("مراجعة علمية"),
+    TERMINOLOGY_REVIEW("مراجعة اصطلاحية"),
+    STRUCTURE_REVIEW("مراجعة هيكلية"),
+    GUIDE_COMPLIANCE("مطابقة دليل الجامعة"),
+    LEGAL_ANALYSIS("تحليل قانوني"),
+    ISLAMIC_ANALYSIS("تحليل شرعي فقهي"),
+    COMPARATIVE_ANALYSIS("تحليل مقارن"),
+    PREVIOUS_STUDIES_ANALYSIS("تحليل الدراسات السابقة"),
+    RESEARCH_QUESTION_REVIEW("مراجعة الإشكالية والبحث")
 }
 
 inline fun <reified T : Enum<T>> safeEnumValueOf(raw: String?, fallback: T): T {
@@ -196,6 +212,9 @@ data class ResearchProject(
     val initialPrimarySources: String? = null,
     val status: String = ProjectStatus.PLANNING.name,
     val lastOpenedSectionTitle: String? = null,
+    val similarityThreshold: Double = 0.65,
+    val commonPhrases: List<String> = emptyList(),
+    val excludedSources: List<String> = emptyList(),
     val createdAt: Timestamp? = null,
     val updatedAt: Timestamp? = null
 ) {
@@ -204,6 +223,7 @@ data class ResearchProject(
     fun disciplineEnum(): DisciplineCategory = safeEnumValueOf(discipline, DisciplineCategory.LAW)
     fun languageEnum(): ResearchLanguage = safeEnumValueOf(language, ResearchLanguage.ARABIC)
     fun statusEnum(): ProjectStatus = safeEnumValueOf(status, ProjectStatus.PLANNING)
+    fun resolvedSimilarityThreshold(): Double = similarityThreshold.coerceIn(0.1, 0.99)
 
     fun toCreateMap(uid: String): Map<String, Any> = mapOf(
         "userId" to uid,
@@ -227,6 +247,9 @@ data class ResearchProject(
         "initialPrimarySources" to initialPrimarySources?.trim()?.takeIf { it.isNotEmpty() }?.take(3000),
         "status" to statusEnum().name,
         "lastOpenedSectionTitle" to lastOpenedSectionTitle?.trim()?.takeIf { it.isNotEmpty() }?.take(240),
+        "similarityThreshold" to similarityThreshold.coerceIn(0.1, 0.99),
+        "commonPhrases" to commonPhrases.map { it.trim().take(300) }.filter { it.isNotEmpty() }.distinct().take(100),
+        "excludedSources" to excludedSources.map { it.trim().take(128) }.filter { it.isNotEmpty() }.distinct().take(200),
         "createdAt" to FieldValue.serverTimestamp(),
         "updatedAt" to FieldValue.serverTimestamp()
     ).filterValues { it != null } as Map<String, Any>
@@ -355,18 +378,36 @@ data class UniversityGuideRule(
 @IgnoreExtraProperties
 data class AiInterventionLog(
     @DocumentId val id: String = "",
+    val interventionId: String = "",
     val userId: String = "",
     val projectId: String = "",
     val sectionId: String? = null,
+    val targetSectionId: String? = null,
     val assistanceMode: String = AiAssistanceMode.RESEARCHER_ASSIST.name,
+    val interventionType: String = AiInterventionType.RESEARCH_QUESTION_REVIEW.name,
     val taskLabel: String = "",
+    val researcherInstruction: String = "",
     val originalText: String = "",
     val suggestedText: String = "",
+    val aiSuggestion: String = "",
+    val researcherEdit: String? = null,
+    val acceptedText: String? = null,
     val rationale: String? = null,
     val decision: String = AiDecision.PENDING.name,
+    val modelName: String = "",
+    val logged: Boolean = true,
+    val timestamp: Timestamp? = null,
     val createdAt: Timestamp? = null,
     val updatedAt: Timestamp? = null
 ) {
     fun modeEnum(): AiAssistanceMode = safeEnumValueOf(assistanceMode, AiAssistanceMode.RESEARCHER_ASSIST)
     fun decisionEnum(): AiDecision = safeEnumValueOf(decision, AiDecision.PENDING)
+    fun interventionTypeEnum(): AiInterventionType =
+        safeEnumValueOf(interventionType, AiInterventionType.RESEARCH_QUESTION_REVIEW)
+
+    fun resolvedInterventionId(): String = interventionId.ifBlank { id }
+    fun resolvedTargetSectionId(): String? = targetSectionId?.takeIf { it.isNotBlank() } ?: sectionId?.takeIf { it.isNotBlank() }
+    fun resolvedAiSuggestion(): String = aiSuggestion.ifBlank { suggestedText }
+    fun resolvedInstruction(): String = researcherInstruction.ifBlank { taskLabel }
+    fun resolvedTimestamp(): Timestamp? = timestamp ?: createdAt ?: updatedAt
 }

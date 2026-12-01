@@ -58,6 +58,9 @@
         "initialPrimarySources": { "type": "string" },
         "status": { "type": "string", "enum": ["PLANNING", "WRITING", "REVIEWING", "COMPLETED"] },
         "lastOpenedSectionTitle": { "type": "string" },
+        "similarityThreshold": { "type": "number", "description": "Configurable Arabic similarity threshold (default 0.65)" },
+        "commonPhrases": { "type": "array", "description": "Researcher-configured common phrases excluded from similarity alerts" },
+        "excludedSources": { "type": "array", "description": "Source IDs excluded from project similarity checks" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -347,18 +350,36 @@
     },
     "AiInterventionLog": {
       "title": "AiInterventionLog",
-      "description": "Transparency log recording Gemini suggestions and researcher acceptance/rejection decisions.",
+      "description": "Append-only transparency log recording all Gemini interventions and immutable researcher decisions.",
       "type": "object",
       "properties": {
+        "interventionId": { "type": "string" },
         "userId": { "type": "string" },
         "projectId": { "type": "string" },
         "sectionId": { "type": "string" },
+        "targetSectionId": { "type": "string" },
         "assistanceMode": { "type": "string", "enum": ["RESEARCHER_ASSIST", "EDITORIAL_ASSIST", "ANALYTICAL_ASSIST"] },
+        "interventionType": {
+          "type": "string",
+          "enum": [
+            "LANGUAGE_REVIEW", "STYLE_REVIEW", "METHODOLOGY_REVIEW", "SCIENCE_REVIEW",
+            "TERMINOLOGY_REVIEW", "STRUCTURE_REVIEW", "GUIDE_COMPLIANCE",
+            "LEGAL_ANALYSIS", "ISLAMIC_ANALYSIS", "COMPARATIVE_ANALYSIS",
+            "PREVIOUS_STUDIES_ANALYSIS", "RESEARCH_QUESTION_REVIEW"
+          ]
+        },
         "taskLabel": { "type": "string" },
+        "researcherInstruction": { "type": "string" },
         "originalText": { "type": "string" },
         "suggestedText": { "type": "string" },
+        "aiSuggestion": { "type": "string" },
+        "researcherEdit": { "type": "string" },
+        "acceptedText": { "type": "string" },
         "rationale": { "type": "string" },
-        "decision": { "type": "string", "enum": ["PENDING", "ACCEPTED", "MODIFIED", "REJECTED"] },
+        "decision": { "type": "string", "enum": ["PENDING", "ACCEPTED", "MODIFIED", "EDITED_ACCEPTED", "REJECTED"] },
+        "modelName": { "type": "string" },
+        "logged": { "type": "boolean" },
+        "timestamp": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -705,6 +726,110 @@
         "suggestionsGenerated", "suggestionsAccepted", "suggestionsRejected",
         "startedAt", "aiInvoked"
       ]
+    },
+    "IntegrityCheckRecord": {
+      "title": "IntegrityCheckRecord",
+      "description": "Execution summary of a citation inspection or local library similarity check.",
+      "type": "object",
+      "properties": {
+        "checkId": { "type": "string" },
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "checkType": { "type": "string", "enum": ["CITATION_INSPECTION", "SIMILARITY_DETECTION", "FULL_INTEGRITY_AUDIT"] },
+        "similarityThreshold": { "type": "number" },
+        "totalIssues": { "type": "integer" },
+        "totalCandidates": { "type": "integer" },
+        "summaryAr": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["checkId", "userId", "projectId", "checkType", "similarityThreshold", "totalIssues", "totalCandidates", "summaryAr", "createdAt", "updatedAt"]
+    },
+    "IntegrityIssue": {
+      "title": "IntegrityIssue",
+      "description": "Advisory citation/attribution warning reported without modifying manuscript text.",
+      "type": "object",
+      "properties": {
+        "issueId": { "type": "string" },
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "checkId": { "type": "string" },
+        "issueType": {
+          "type": "string",
+          "enum": [
+            "QUOTATION_WITHOUT_CITATION", "CITATION_WITHOUT_SOURCE",
+            "MISSING_PAGE_REFERENCE", "INCOMPLETE_BIBLIOGRAPHIC_INFO",
+            "PARAPHRASE_TOO_CLOSE", "CLAIM_WITHOUT_EVIDENCE", "INCONSISTENT_ATTRIBUTION"
+          ]
+        },
+        "severity": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH"] },
+        "sectionId": { "type": "string" },
+        "sectionTitle": { "type": "string" },
+        "paragraphIndex": { "type": "integer" },
+        "charStart": { "type": "integer" },
+        "charEnd": { "type": "integer" },
+        "excerpt": { "type": "string" },
+        "footnoteId": { "type": "string" },
+        "sourceId": { "type": "string" },
+        "passageId": { "type": "string" },
+        "descriptionAr": { "type": "string" },
+        "recommendationAr": { "type": "string" },
+        "status": { "type": "string", "enum": ["OPEN", "REVIEWED", "DISMISSED"] },
+        "warningOnly": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["issueId", "userId", "projectId", "checkId", "issueType", "severity", "descriptionAr", "status", "warningOnly", "createdAt", "updatedAt"]
+    },
+    "SimilarityCandidate": {
+      "title": "SimilarityCandidate",
+      "description": "Normalized overlap match between a manuscript paragraph and a SourcePassage from the researcher's own library.",
+      "type": "object",
+      "properties": {
+        "candidateId": { "type": "string" },
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "checkId": { "type": "string" },
+        "manuscriptParagraphRef": { "type": "object" },
+        "manuscriptExcerpt": { "type": "string" },
+        "sourcePassageId": { "type": "string" },
+        "sourceId": { "type": "string" },
+        "sourceTitle": { "type": "string" },
+        "sourcePageNumber": { "type": "integer" },
+        "sourceExcerpt": { "type": "string" },
+        "similarityScore": { "type": "number" },
+        "overlapLength": { "type": "integer" },
+        "classification": {
+          "type": "string",
+          "enum": ["LEGITIMATE_QUOTE", "PROPER_PARAPHRASE", "SUSPICIOUS_PARAPHRASE", "VERBATIM_UNCITED", "COMMON_PHRASE"]
+        },
+        "matchedTokens": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "candidateId", "userId", "projectId", "checkId", "manuscriptParagraphRef",
+        "manuscriptExcerpt", "sourcePassageId", "sourceId", "sourceTitle",
+        "sourcePageNumber", "sourceExcerpt", "similarityScore", "overlapLength",
+        "classification", "matchedTokens", "createdAt"
+      ]
+    },
+    "OwnershipTestRecord": {
+      "title": "OwnershipTestRecord",
+      "description": "Optional educational defense-preparation Q&A record with no numerical grade or authorship claim.",
+      "type": "object",
+      "properties": {
+        "testId": { "type": "string" },
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "sectionId": { "type": "string" },
+        "sectionTitle": { "type": "string" },
+        "questionsAndAnswers": { "type": "array" },
+        "disclaimerAr": { "type": "string" },
+        "completedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["testId", "userId", "projectId", "sectionId", "sectionTitle", "questionsAndAnswers", "disclaimerAr", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -791,6 +916,22 @@
     "/users/{userId}/projects/{projectId}/review_sessions/{sessionId}": {
       "schema": { "$ref": "#/entities/ReviewSession" },
       "description": "Arabic language and style review session audit records (immutable once completed)."
+    },
+    "/users/{userId}/projects/{projectId}/integrity_checks/{checkId}": {
+      "schema": { "$ref": "#/entities/IntegrityCheckRecord" },
+      "description": "Academic integrity check summaries (Prompt 9)."
+    },
+    "/users/{userId}/projects/{projectId}/integrity_issues/{issueId}": {
+      "schema": { "$ref": "#/entities/IntegrityIssue" },
+      "description": "Advisory citation/integrity warnings without modifying manuscript text (Prompt 9)."
+    },
+    "/users/{userId}/projects/{projectId}/similarity_candidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/SimilarityCandidate" },
+      "description": "Local-library similarity matches anchored to existing SourcePassage docs (Prompt 9)."
+    },
+    "/users/{userId}/projects/{projectId}/ownership_tests/{testId}": {
+      "schema": { "$ref": "#/entities/OwnershipTestRecord" },
+      "description": "Optional educational researcher ownership Q&A cards (Prompt 9)."
     }
   }
 }

@@ -88,7 +88,7 @@ enum class WorkspaceModule(val labelAr: String, val icon: ImageVector) {
     PREVIOUS_STUDIES("الدراسات السابقة", Icons.AutoMirrored.Filled.ListAlt),
     SUPERVISOR_NOTES("ملاحظات المشرف", Icons.Default.EditNote),
     LANGUAGE_REVIEW("المراجعة اللغوية", Icons.Default.Spellcheck),
-    INTEGRITY_REVIEW("النزاهة والمراجعة", Icons.Default.VerifiedUser),
+    INTEGRITY("النزاهة العلمية", Icons.Default.VerifiedUser),
     EXPORT("الإخراج النهائي", Icons.Default.Output)
 }
 
@@ -176,6 +176,14 @@ fun WorkspaceShell(
     val languageReviewState by viewModel.languageReviewState.collectAsStateWithLifecycle()
     val selectedReviewDimension by viewModel.selectedReviewDimension.collectAsStateWithLifecycle()
     val academicReviewState by viewModel.academicReviewState.collectAsStateWithLifecycle()
+    val activeIntegrityChecks by viewModel.activeIntegrityChecks.collectAsStateWithLifecycle()
+    val activeIntegrityIssues by viewModel.activeIntegrityIssues.collectAsStateWithLifecycle()
+    val activeSimilarityCandidates by viewModel.activeSimilarityCandidates.collectAsStateWithLifecycle()
+    val activeAiLogs by viewModel.activeAiLogs.collectAsStateWithLifecycle()
+    val activeOwnershipTests by viewModel.activeOwnershipTests.collectAsStateWithLifecycle()
+    val integrityReportState by viewModel.integrityReportState.collectAsStateWithLifecycle()
+    val selectedSimilarityCandidate by viewModel.selectedSimilarityCandidateForComparison.collectAsStateWithLifecycle()
+    val isRunningIntegrityCheck by viewModel.isRunningIntegrityCheck.collectAsStateWithLifecycle()
 
     LaunchedEffect(message, error) {
         val text = error ?: message
@@ -817,11 +825,29 @@ fun WorkspaceShell(
                                             onOpenUniversityGuide = { currentModule = WorkspaceModule.UNIVERSITY_GUIDE }
                                         )
 
-                                        WorkspaceModule.INTEGRITY_REVIEW -> IntegrityAndReviewModule(
+                                        WorkspaceModule.INTEGRITY -> AcademicIntegrityModule(
                                             project = loadedProject,
-                                            aiLogs = aiLogs,
+                                            sections = sections,
+                                            sources = sourceRecords,
+                                            checks = activeIntegrityChecks,
+                                            issues = activeIntegrityIssues,
+                                            similarityCandidates = activeSimilarityCandidates,
+                                            aiLogs = activeAiLogs.ifEmpty { aiLogs },
                                             revisions = revisions,
-                                            sources = sources
+                                            ownershipTests = activeOwnershipTests,
+                                            integrityReport = integrityReportState,
+                                            selectedCandidateForComparison = selectedSimilarityCandidate,
+                                            isRunningCheck = isRunningIntegrityCheck,
+                                            isBusy = isBusy,
+                                            onRunCitationInspection = { viewModel.runCitationInspection() },
+                                            onRunSimilarityDetection = { viewModel.runSimilarityDetection() },
+                                            onRunFullAudit = { viewModel.runFullIntegrityAudit() },
+                                            onUpdateSimilarityConfig = viewModel::updateSimilarityConfiguration,
+                                            onUpdateIssueStatus = viewModel::updateIntegrityIssueStatus,
+                                            onSelectCandidateForCompare = viewModel::selectSimilarityCandidateForComparison,
+                                            onSaveOwnershipTest = viewModel::saveOwnershipTestAnswers,
+                                            onDeleteOwnershipTest = viewModel::deleteOwnershipTest,
+                                            onGenerateReport = { viewModel.generateIntegrityReport() }
                                         )
 
                                         WorkspaceModule.EXPORT -> ExportReadinessModule(

@@ -67,6 +67,13 @@ import com.example.domain.model.SuggestionStatus
 import com.example.domain.model.SupervisorNote
 import com.example.domain.model.SupervisorNoteStatus
 import com.example.domain.model.SupervisorNoteType
+import com.example.domain.model.AiInterventionType
+import com.example.domain.model.IntegrityCheckRecord
+import com.example.domain.model.IntegrityIssue
+import com.example.domain.model.IssueResolutionStatus
+import com.example.domain.model.ManuscriptParagraphRef
+import com.example.domain.model.OwnershipTestRecord
+import com.example.domain.model.SimilarityCandidate
 import com.example.domain.model.TitleStatus
 import com.example.domain.model.UniversityGuideDocument
 import com.example.domain.model.UniversityGuideRule
@@ -2770,6 +2777,40 @@ open class ResearchRepository(
         suggestedText: String,
         rationale: String?,
         decision: AiDecision
+    ): Result<String> = logDetailedAiIntervention(
+        userId = userId,
+        projectId = projectId,
+        targetSectionId = sectionId,
+        mode = mode,
+        interventionType = inferInterventionType(mode, taskLabel),
+        taskLabel = taskLabel,
+        researcherInstruction = taskLabel,
+        originalText = originalText,
+        aiSuggestion = suggestedText,
+        researcherEdit = null,
+        acceptedText = if (decision == AiDecision.ACCEPTED) suggestedText else null,
+        rationale = rationale,
+        decision = decision,
+        modelName = "gemini-3.8-flash",
+        logged = true
+    )
+
+    open suspend fun logDetailedAiIntervention(
+        userId: String,
+        projectId: String,
+        targetSectionId: String?,
+        mode: AiAssistanceMode,
+        interventionType: AiInterventionType,
+        taskLabel: String,
+        researcherInstruction: String,
+        originalText: String,
+        aiSuggestion: String,
+        researcherEdit: String? = null,
+        acceptedText: String? = null,
+        rationale: String? = null,
+        decision: AiDecision = AiDecision.PENDING,
+        modelName: String = "gemini-3.8-flash",
+        logged: Boolean = true
     ): Result<String> {
         var path = "users/$userId/projects/$projectId/ai_logs"
         return try {
@@ -2778,16 +2819,32 @@ open class ResearchRepository(
                 .collection("projects").document(projectId)
                 .collection("ai_logs").document()
             path = ref.path
+            val cleanSection = targetSectionId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+            val cleanOrig = originalText.take(50000)
+            val cleanSuggested = aiSuggestion.take(50000)
+            val cleanInstruction = researcherInstruction.trim().take(2000).ifEmpty { taskLabel.trim().take(200) }
+            val cleanEdit = researcherEdit?.trim()?.takeIf { it.isNotEmpty() }?.take(50000)
+            val cleanAccepted = acceptedText?.trim()?.takeIf { it.isNotEmpty() }?.take(50000)
             val payload = mapOf(
+                "interventionId" to ref.id,
                 "userId" to uid,
                 "projectId" to projectId,
-                "sectionId" to sectionId?.takeIf { it.isNotBlank() }?.take(128),
+                "sectionId" to cleanSection,
+                "targetSectionId" to cleanSection,
                 "assistanceMode" to mode.name,
+                "interventionType" to interventionType.name,
                 "taskLabel" to taskLabel.trim().take(200).ifEmpty { "مساعدة ذكية" },
-                "originalText" to originalText.take(50000),
-                "suggestedText" to suggestedText.take(50000),
+                "researcherInstruction" to cleanInstruction.ifEmpty { "مساعدة ذكية" },
+                "originalText" to cleanOrig,
+                "suggestedText" to cleanSuggested,
+                "aiSuggestion" to cleanSuggested,
+                "researcherEdit" to cleanEdit,
+                "acceptedText" to cleanAccepted,
                 "rationale" to rationale?.trim()?.takeIf { it.isNotEmpty() }?.take(4000),
                 "decision" to decision.name,
+                "modelName" to modelName.trim().take(120).ifEmpty { "gemini-3.8-flash" },
+                "logged" to logged,
+                "timestamp" to FieldValue.serverTimestamp(),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null } as Map<String, Any>
@@ -2806,19 +2863,40 @@ open class ResearchRepository(
         projectId: String,
         logId: String,
         decision: AiDecision
+    ): Result<Unit> = updateDetailedAiDecision(
+        userId = userId,
+        projectId = projectId,
+        logId = logId,
+        decision = decision,
+        researcherEdit = null,
+        acceptedText = null
+    )
+
+    open suspend fun updateDetailedAiDecision(
+        userId: String,
+        projectId: String,
+        logId: String,
+        decision: AiDecision,
+        researcherEdit: String? = null,
+        acceptedText: String? = null
     ): Result<Unit> {
         val path = "users/$userId/projects/$projectId/ai_logs/$logId"
         return try {
             val uid = requireUserId(userId)
+            val updates = mutableMapOf<String, Any>(
+                "decision" to decision.name,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            researcherEdit?.trim()?.takeIf { it.isNotEmpty() }?.take(50000)?.let {
+                updates["researcherEdit"] = it
+            }
+            acceptedText?.trim()?.takeIf { it.isNotEmpty() }?.take(50000)?.let {
+                updates["acceptedText"] = it
+            }
             db.collection("users").document(uid)
                 .collection("projects").document(projectId)
                 .collection("ai_logs").document(logId)
-                .update(
-                    mapOf(
-                        "decision" to decision.name,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
+                .update(updates)
                 .await()
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -2826,6 +2904,26 @@ open class ResearchRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
+        }
+    }
+
+    private fun inferInterventionType(mode: AiAssistanceMode, taskLabel: String): AiInterventionType {
+        val lower = taskLabel.lowercase()
+        return when {
+            "إشكالية" in taskLabel -> AiInterventionType.RESEARCH_QUESTION_REVIEW
+            "أسلوب" in taskLabel || "style" in lower -> AiInterventionType.STYLE_REVIEW
+            "لغو" in taskLabel -> AiInterventionType.LANGUAGE_REVIEW
+            "منهج" in taskLabel -> AiInterventionType.METHODOLOGY_REVIEW
+            "اصطلاح" in taskLabel || "مصطلح" in taskLabel -> AiInterventionType.TERMINOLOGY_REVIEW
+            "هيكل" in taskLabel -> AiInterventionType.STRUCTURE_REVIEW
+            "دليل" in taskLabel -> AiInterventionType.GUIDE_COMPLIANCE
+            "قانون" in taskLabel -> AiInterventionType.LEGAL_ANALYSIS
+            "شرع" in taskLabel || "فقه" in taskLabel -> AiInterventionType.ISLAMIC_ANALYSIS
+            "مقارن" in taskLabel -> AiInterventionType.COMPARATIVE_ANALYSIS
+            "دراسات سابقة" in taskLabel || "فجوة" in taskLabel -> AiInterventionType.PREVIOUS_STUDIES_ANALYSIS
+            mode == AiAssistanceMode.EDITORIAL_ASSIST -> AiInterventionType.LANGUAGE_REVIEW
+            mode == AiAssistanceMode.ANALYTICAL_ASSIST -> AiInterventionType.SCIENCE_REVIEW
+            else -> AiInterventionType.RESEARCH_QUESTION_REVIEW
         }
     }
 
@@ -3057,15 +3155,24 @@ open class ResearchRepository(
                     batch.set(
                         logRef,
                         mapOf(
+                            "interventionId" to logRef.id,
                             "userId" to uid,
                             "projectId" to projectId,
                             "sectionId" to targetSectionId?.takeIf { it.isNotBlank() }?.take(128),
+                            "targetSectionId" to targetSectionId?.takeIf { it.isNotBlank() }?.take(128),
                             "assistanceMode" to AiAssistanceMode.EDITORIAL_ASSIST.name,
+                            "interventionType" to AiInterventionType.LANGUAGE_REVIEW.name,
                             "taskLabel" to "اعتماد مقترح المراجعة الأكاديمية",
+                            "researcherInstruction" to "اعتماد مقترح المراجعة الأكاديمية",
                             "originalText" to (snap.getString("originalText") ?: suggestionId).take(50000),
                             "suggestedText" to (snap.getString("proposedText") ?: suggestionId).take(50000),
+                            "aiSuggestion" to (snap.getString("proposedText") ?: suggestionId).take(50000),
+                            "acceptedText" to (snap.getString("proposedText") ?: suggestionId).take(50000),
                             "rationale" to snap.getString("explanation")?.take(4000),
                             "decision" to AiDecision.ACCEPTED.name,
+                            "modelName" to "gemini-3.8-flash",
+                            "logged" to true,
+                            "timestamp" to FieldValue.serverTimestamp(),
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp()
                         ).filterValues { it != null } as Map<String, Any>
@@ -3098,23 +3205,43 @@ open class ResearchRepository(
             val cleanEdited = editedText?.trim()?.takeIf { it.isNotEmpty() }?.take(20000)
             val isEdited = cleanEdited != null && cleanEdited != suggestion.proposedText
             val newStatus = if (isEdited) SuggestionStatus.EDITED else SuggestionStatus.ACCEPTED
-            val aiDecision = if (isEdited) AiDecision.MODIFIED else AiDecision.ACCEPTED
+            val aiDecision = if (isEdited) AiDecision.EDITED_ACCEPTED else AiDecision.ACCEPTED
 
             val projectRef = db.collection("users").document(uid)
                 .collection("projects").document(projectId)
             val logRef = projectRef.collection("ai_logs").document()
             val sugRef = projectRef.collection("review_suggestions").document(suggestionId)
+            val targetSecId = suggestion.targetRef.sectionId.takeIf { it.isNotBlank() }?.take(128)
+            val intType = when (suggestion.dimensionEnum()) {
+                ReviewDimension.LANGUAGE -> AiInterventionType.LANGUAGE_REVIEW
+                ReviewDimension.STYLE -> AiInterventionType.STYLE_REVIEW
+                ReviewDimension.METHODOLOGY -> AiInterventionType.METHODOLOGY_REVIEW
+                ReviewDimension.SCIENCE -> AiInterventionType.SCIENCE_REVIEW
+                ReviewDimension.TERMINOLOGY -> AiInterventionType.TERMINOLOGY_REVIEW
+                ReviewDimension.STRUCTURE -> AiInterventionType.STRUCTURE_REVIEW
+                ReviewDimension.GUIDE_COMPLIANCE -> AiInterventionType.GUIDE_COMPLIANCE
+            }
 
             val logPayload = mapOf(
+                "interventionId" to logRef.id,
                 "userId" to uid,
                 "projectId" to projectId,
-                "sectionId" to suggestion.targetRef.sectionId.takeIf { it.isNotBlank() }?.take(128),
+                "sectionId" to targetSecId,
+                "targetSectionId" to targetSecId,
                 "assistanceMode" to AiAssistanceMode.ANALYTICAL_ASSIST.name,
+                "interventionType" to intType.name,
                 "taskLabel" to "اعتماد توصية ${suggestion.dimensionEnum().labelAr} (${suggestion.resolvedIssueLabelAr()})".take(200),
+                "researcherInstruction" to suggestion.resolvedIssueLabelAr().take(200),
                 "originalText" to suggestion.originalText.take(50000),
                 "suggestedText" to (cleanEdited ?: suggestion.proposedText).take(50000),
+                "aiSuggestion" to suggestion.proposedText.take(50000),
+                "researcherEdit" to if (isEdited) cleanEdited else null,
+                "acceptedText" to (cleanEdited ?: suggestion.proposedText).take(50000),
                 "rationale" to suggestion.explanation.take(4000),
                 "decision" to aiDecision.name,
+                "modelName" to "gemini-3.8-flash",
+                "logged" to true,
+                "timestamp" to FieldValue.serverTimestamp(),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null } as Map<String, Any>
@@ -3172,6 +3299,311 @@ open class ResearchRepository(
         }
     }
 
+    // --- 10. Academic Integrity & Research Transparency (Prompt 9 — الباب 18) ---
+
+    open fun observeIntegrityChecks(userId: String, projectId: String): Flow<List<IntegrityCheckRecord>> {
+        val path = "users/$userId/projects/$projectId/integrity_checks"
+        return safeSnapshotFlow(
+            uid = userId,
+            path = path,
+            opType = OperationType.LIST,
+            upstream = db.collection("users").document(userId)
+                .collection("projects").document(projectId)
+                .collection("integrity_checks")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        IntegrityCheckRecord::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.createdAt?.seconds ?: 0L }
+                }
+        )
+    }
+
+    open fun observeIntegrityIssues(userId: String, projectId: String): Flow<List<IntegrityIssue>> {
+        val path = "users/$userId/projects/$projectId/integrity_issues"
+        return safeSnapshotFlow(
+            uid = userId,
+            path = path,
+            opType = OperationType.LIST,
+            upstream = db.collection("users").document(userId)
+                .collection("projects").document(projectId)
+                .collection("integrity_issues")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        IntegrityIssue::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.createdAt?.seconds ?: 0L }
+                }
+        )
+    }
+
+    open fun observeSimilarityCandidates(userId: String, projectId: String): Flow<List<SimilarityCandidate>> {
+        val path = "users/$userId/projects/$projectId/similarity_candidates"
+        return safeSnapshotFlow(
+            uid = userId,
+            path = path,
+            opType = OperationType.LIST,
+            upstream = db.collection("users").document(userId)
+                .collection("projects").document(projectId)
+                .collection("similarity_candidates")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        SimilarityCandidate::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.similarityScore }
+                }
+        )
+    }
+
+    open fun observeOwnershipTests(userId: String, projectId: String): Flow<List<OwnershipTestRecord>> {
+        val path = "users/$userId/projects/$projectId/ownership_tests"
+        return safeSnapshotFlow(
+            uid = userId,
+            path = path,
+            opType = OperationType.LIST,
+            upstream = db.collection("users").document(userId)
+                .collection("projects").document(projectId)
+                .collection("ownership_tests")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        OwnershipTestRecord::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.updatedAt?.seconds ?: it.createdAt?.seconds ?: 0L }
+                }
+        )
+    }
+
+    open suspend fun updateProjectSimilarityConfig(
+        userId: String,
+        projectId: String,
+        similarityThreshold: Double,
+        commonPhrases: List<String>,
+        excludedSources: List<String>
+    ): Result<Unit> {
+        val cleanThreshold = similarityThreshold.coerceIn(0.1, 0.99)
+        val cleanPhrases = commonPhrases.map { it.trim().take(300) }.filter { it.isNotEmpty() }.distinct().take(100)
+        val cleanExcluded = excludedSources.map { it.trim().take(128) }.filter { it.isNotEmpty() }.distinct().take(200)
+        return updateProjectFields(
+            userId = userId,
+            projectId = projectId,
+            updates = mapOf(
+                "similarityThreshold" to cleanThreshold,
+                "commonPhrases" to cleanPhrases,
+                "excludedSources" to cleanExcluded
+            )
+        )
+    }
+
+    open suspend fun saveIntegrityCheckResults(
+        userId: String,
+        projectId: String,
+        check: IntegrityCheckRecord,
+        issues: List<IntegrityIssue>,
+        candidates: List<SimilarityCandidate>
+    ): Result<String> {
+        var path = "users/$userId/projects/$projectId/integrity_checks"
+        return try {
+            val uid = requireUserId(userId)
+            val projectRef = db.collection("users").document(uid)
+                .collection("projects").document(projectId)
+            val checkRef = if (check.resolvedCheckId().isNotBlank()) {
+                projectRef.collection("integrity_checks").document(check.resolvedCheckId())
+            } else {
+                projectRef.collection("integrity_checks").document()
+            }
+            val checkId = checkRef.id
+            path = checkRef.path
+
+            val checkPayload = mapOf(
+                "checkId" to checkId,
+                "userId" to uid,
+                "projectId" to projectId,
+                "checkType" to check.checkTypeEnum().name,
+                "similarityThreshold" to check.similarityThreshold.coerceIn(0.1, 0.99),
+                "totalIssues" to issues.size.toLong().coerceIn(0L, 10000L),
+                "totalCandidates" to candidates.size.toLong().coerceIn(0L, 10000L),
+                "summaryAr" to check.summaryAr.take(4000),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+
+            val batch = db.batch()
+            batch.set(checkRef, checkPayload)
+
+            val issuesCol = projectRef.collection("integrity_issues")
+            for (iss in issues.take(200)) {
+                val iid = iss.resolvedIssueId().ifBlank { issuesCol.document().id }
+                val payload = mapOf(
+                    "issueId" to iid,
+                    "userId" to uid,
+                    "projectId" to projectId,
+                    "checkId" to checkId,
+                    "issueType" to iss.issueTypeEnum().name,
+                    "severity" to iss.severityEnum().name,
+                    "sectionId" to iss.sectionId?.takeIf { it.isNotBlank() }?.take(128),
+                    "sectionTitle" to iss.sectionTitle?.takeIf { it.isNotBlank() }?.take(240),
+                    "paragraphIndex" to iss.paragraphIndex?.coerceAtLeast(0L),
+                    "charStart" to iss.charStart?.coerceAtLeast(0L),
+                    "charEnd" to iss.charEnd?.coerceAtLeast(0L),
+                    "excerpt" to iss.excerpt?.takeIf { it.isNotBlank() }?.take(1000),
+                    "footnoteId" to iss.footnoteId?.takeIf { it.isNotBlank() }?.take(128),
+                    "sourceId" to iss.sourceId?.takeIf { it.isNotBlank() }?.take(128),
+                    "passageId" to iss.passageId?.takeIf { it.isNotBlank() }?.take(160),
+                    "descriptionAr" to iss.descriptionAr.take(2000).ifEmpty { iss.issueTypeEnum().labelAr },
+                    "recommendationAr" to iss.recommendationAr?.takeIf { it.isNotBlank() }?.take(1000),
+                    "status" to iss.statusEnum().name,
+                    "warningOnly" to true,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null } as Map<String, Any>
+                batch.set(issuesCol.document(iid), payload)
+            }
+
+            val candidatesCol = projectRef.collection("similarity_candidates")
+            for (cand in candidates.take(200)) {
+                val cid = cand.resolvedCandidateId().ifBlank { candidatesCol.document().id }
+                val refMap = mapOf(
+                    "sectionId" to cand.manuscriptParagraphRef.sectionId.take(128),
+                    "sectionTitle" to cand.manuscriptParagraphRef.sectionTitle.take(240),
+                    "paragraphIndex" to cand.manuscriptParagraphRef.paragraphIndex.coerceAtLeast(0L),
+                    "charStart" to cand.manuscriptParagraphRef.charStart.coerceAtLeast(0L),
+                    "charEnd" to cand.manuscriptParagraphRef.charEnd.coerceAtLeast(cand.manuscriptParagraphRef.charStart.coerceAtLeast(0L))
+                )
+                val payload = mapOf(
+                    "candidateId" to cid,
+                    "userId" to uid,
+                    "projectId" to projectId,
+                    "checkId" to checkId,
+                    "manuscriptParagraphRef" to refMap,
+                    "manuscriptExcerpt" to cand.manuscriptExcerpt.take(2000),
+                    "sourcePassageId" to cand.sourcePassageId.take(160),
+                    "sourceId" to cand.sourceId.take(128),
+                    "sourceTitle" to cand.sourceTitle.take(300).ifEmpty { "مصدر غير مسمى" },
+                    "sourcePageNumber" to cand.sourcePageNumber.coerceAtLeast(1L),
+                    "sourceExcerpt" to cand.sourceExcerpt.take(2000),
+                    "similarityScore" to cand.similarityScore.coerceIn(0.0, 1.0),
+                    "overlapLength" to cand.overlapLength.coerceAtLeast(0L),
+                    "classification" to cand.classificationEnum().name,
+                    "matchedTokens" to cand.matchedTokens.map { it.take(80) }.take(40),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+                batch.set(candidatesCol.document(cid), payload)
+            }
+
+            batch.commit().await()
+            Result.success(checkId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    open suspend fun updateIntegrityIssueStatus(
+        userId: String,
+        projectId: String,
+        issueId: String,
+        status: IssueResolutionStatus
+    ): Result<Unit> {
+        val path = "users/$userId/projects/$projectId/integrity_issues/$issueId"
+        return try {
+            val uid = requireUserId(userId)
+            db.collection("users").document(uid)
+                .collection("projects").document(projectId)
+                .collection("integrity_issues").document(issueId)
+                .update(
+                    mapOf(
+                        "status" to status.name,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    open suspend fun saveOwnershipTest(
+        userId: String,
+        projectId: String,
+        record: OwnershipTestRecord
+    ): Result<String> {
+        var path = "users/$userId/projects/$projectId/ownership_tests"
+        return try {
+            val uid = requireUserId(userId)
+            val col = db.collection("users").document(uid)
+                .collection("projects").document(projectId)
+                .collection("ownership_tests")
+            val docRef = if (record.resolvedTestId().isNotBlank()) {
+                col.document(record.resolvedTestId())
+            } else {
+                col.document()
+            }
+            val tid = docRef.id
+            path = docRef.path
+
+            val qaList = record.questionsAndAnswers.take(10).map { qa ->
+                mapOf(
+                    "questionIndex" to qa.questionIndex.toLong(),
+                    "questionAr" to qa.questionAr.take(500),
+                    "answer" to qa.answer.take(8000)
+                )
+            }
+            val payload = mutableMapOf<String, Any>(
+                "testId" to tid,
+                "userId" to uid,
+                "projectId" to projectId,
+                "sectionId" to record.sectionId.take(128),
+                "sectionTitle" to record.sectionTitle.take(240).ifEmpty { "مبحث غير مسمى" },
+                "questionsAndAnswers" to qaList,
+                "disclaimerAr" to com.example.domain.model.AcademicIntegrityEngine.OWNERSHIP_TEST_DISCLAIMER,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (qaList.all { (it["answer"] as String).isNotBlank() }) {
+                payload["completedAt"] = FieldValue.serverTimestamp()
+            }
+            docRef.set(payload).await()
+            Result.success(tid)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    open suspend fun deleteOwnershipTest(
+        userId: String,
+        projectId: String,
+        testId: String
+    ): Result<Unit> {
+        val path = "users/$userId/projects/$projectId/ownership_tests/$testId"
+        return try {
+            val uid = requireUserId(userId)
+            db.collection("users").document(uid)
+                .collection("projects").document(projectId)
+                .collection("ownership_tests").document(testId)
+                .delete()
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
     companion object {
         const val DELETE_BATCH_LIMIT = 450
         val PROJECT_SUBCOLLECTIONS = listOf(
@@ -3182,14 +3614,18 @@ open class ResearchRepository(
             "footnotes",
             "supervisor_notes",
             "university_guides",
-            "ai_logs",
+            // ai_logs is intentionally append-only (Prompt 9)
             "retrieval_sessions",
             "legal_analyses",
             "islamic_analyses",
             "previous_studies",
             "comparative_analyses",
             "review_suggestions",
-            "review_sessions"
+            "review_sessions",
+            "integrity_checks",
+            "integrity_issues",
+            "similarity_candidates",
+            "ownership_tests"
         )
 
         fun countWords(text: String): Long {

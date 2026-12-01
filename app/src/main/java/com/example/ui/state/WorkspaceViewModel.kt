@@ -107,7 +107,21 @@ import com.example.domain.model.SupervisorNoteType
 import com.example.domain.model.TunisianLegalEngine
 import com.example.domain.model.UniversityGuideDocument
 import com.example.domain.model.UniversityGuideRule
+import com.example.domain.model.AcademicIntegrityEngine
+import com.example.domain.model.AiInterventionSummary
+import com.example.domain.model.AiInterventionType
+import com.example.domain.model.IntegrityCheckRecord
+import com.example.domain.model.IntegrityCheckType
+import com.example.domain.model.IntegrityIssue
+import com.example.domain.model.IntegrityReport
+import com.example.domain.model.IntegritySeverity
+import com.example.domain.model.IssueResolutionStatus
+import com.example.domain.model.OwnershipQuestionAnswer
+import com.example.domain.model.OwnershipTestRecord
+import com.example.domain.model.RevisionHistorySummary
+import com.example.domain.model.SimilarityCandidate
 import com.example.domain.model.toMethodologyProfile
+import com.google.firebase.Timestamp
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.Dispatchers
@@ -595,6 +609,75 @@ class WorkspaceViewModel(
         MutableStateFlow<AiActionState<LanguageReviewOutput>>(AiActionState.Idle)
     val academicReviewState: StateFlow<AiActionState<LanguageReviewOutput>> =
         _academicReviewState.asStateFlow()
+
+    // --- Prompt 9: Academic Integrity & Research Transparency (الباب 18) ---
+
+    val integrityChecksState: StateFlow<UiState<List<IntegrityCheckRecord>>> =
+        repository.observeIntegrityChecks(currentUserId, projectId)
+            .asUiStateFlow(viewModelScope, TAG, "تعذّر تحميل سجل فحوصات النزاهة العلمية.")
+
+    val integrityIssuesState: StateFlow<UiState<List<IntegrityIssue>>> =
+        repository.observeIntegrityIssues(currentUserId, projectId)
+            .asUiStateFlow(viewModelScope, TAG, "تعذّر تحميل تنبيهات التوثيق والنزاهة.")
+
+    val similarityCandidatesState: StateFlow<UiState<List<SimilarityCandidate>>> =
+        repository.observeSimilarityCandidates(currentUserId, projectId)
+            .asUiStateFlow(viewModelScope, TAG, "تعذّر تحميل نتائج فحص التقارب النصي.")
+
+    val ownershipTestsState: StateFlow<UiState<List<OwnershipTestRecord>>> =
+        repository.observeOwnershipTests(currentUserId, projectId)
+            .asUiStateFlow(viewModelScope, TAG, "تعذّر تحميل سجلات اختبار استيعاب الباحث.")
+
+    private val _localIntegrityChecks = MutableStateFlow<List<IntegrityCheckRecord>>(emptyList())
+    private val _localIntegrityIssues = MutableStateFlow<List<IntegrityIssue>>(emptyList())
+    private val _localSimilarityCandidates = MutableStateFlow<List<SimilarityCandidate>>(emptyList())
+    private val _localOwnershipTests = MutableStateFlow<List<OwnershipTestRecord>>(emptyList())
+    private val _localAiLogs = MutableStateFlow<List<AiInterventionLog>>(emptyList())
+
+    private val _localSimilarityThresholdOverride = MutableStateFlow<Double?>(null)
+    private val _localCommonPhrasesOverride = MutableStateFlow<List<String>?>(null)
+    private val _localExcludedSourcesOverride = MutableStateFlow<List<String>?>(null)
+
+    val activeIntegrityChecks: StateFlow<List<IntegrityCheckRecord>> =
+        combine(integrityChecksState, _localIntegrityChecks) { remoteUi, localList ->
+            val remote = (remoteUi as? UiState.Success)?.data.orEmpty()
+            mergeById(localList, remote) { it.resolvedCheckId() }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val activeIntegrityIssues: StateFlow<List<IntegrityIssue>> =
+        combine(integrityIssuesState, _localIntegrityIssues) { remoteUi, localList ->
+            val remote = (remoteUi as? UiState.Success)?.data.orEmpty()
+            mergeById(localList, remote) { it.resolvedIssueId() }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val activeSimilarityCandidates: StateFlow<List<SimilarityCandidate>> =
+        combine(similarityCandidatesState, _localSimilarityCandidates) { remoteUi, localList ->
+            val remote = (remoteUi as? UiState.Success)?.data.orEmpty()
+            mergeById(localList, remote) { it.resolvedCandidateId() }
+                .sortedByDescending { it.similarityScore }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val activeOwnershipTests: StateFlow<List<OwnershipTestRecord>> =
+        combine(ownershipTestsState, _localOwnershipTests) { remoteUi, localList ->
+            val remote = (remoteUi as? UiState.Success)?.data.orEmpty()
+            mergeById(localList, remote) { it.resolvedTestId() }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val activeAiLogs: StateFlow<List<AiInterventionLog>> =
+        combine(aiLogsState, _localAiLogs) { remoteUi, localList ->
+            val remote = (remoteUi as? UiState.Success)?.data.orEmpty()
+            mergeById(localList, remote) { it.resolvedInterventionId() }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val _integrityReportState = MutableStateFlow<IntegrityReport?>(null)
+    val integrityReportState: StateFlow<IntegrityReport?> = _integrityReportState.asStateFlow()
+
+    private val _selectedSimilarityCandidateForComparison = MutableStateFlow<SimilarityCandidate?>(null)
+    val selectedSimilarityCandidateForComparison: StateFlow<SimilarityCandidate?> =
+        _selectedSimilarityCandidateForComparison.asStateFlow()
+
+    private val _isRunningIntegrityCheck = MutableStateFlow(false)
+    val isRunningIntegrityCheck: StateFlow<Boolean> = _isRunningIntegrityCheck.asStateFlow()
 
     fun clearFeedback() {
         _message.value = null
@@ -1906,6 +1989,28 @@ class WorkspaceViewModel(
                         decision = AiDecision.PENDING
                     )
                     val logId = logResult.getOrNull()
+                    if (logId != null) {
+                        appendLocalAiLog(
+                            AiInterventionLog(
+                                id = logId,
+                                interventionId = logId,
+                                userId = currentUserId,
+                                projectId = projectId,
+                                assistanceMode = AiAssistanceMode.ANALYTICAL_ASSIST.name,
+                                interventionType = AiInterventionType.RESEARCH_QUESTION_REVIEW.name,
+                                taskLabel = "تقييم أولي للإشكالية والمنهج",
+                                researcherInstruction = "تقييم أولي للإشكالية والمنهج",
+                                originalText = project.initialProblematic,
+                                suggestedText = result.suggestedRefinements,
+                                aiSuggestion = result.suggestedRefinements,
+                                rationale = result.alignmentAssessment,
+                                decision = AiDecision.PENDING.name,
+                                modelName = "gemini-3.8-flash",
+                                logged = true,
+                                timestamp = Timestamp.now()
+                            )
+                        )
+                    }
                     val logWarning = logResult.exceptionOrNull()?.let { logErr ->
                         "تم عرض المقترح، لكن تعذر توثيقه في سجل تدخل الذكاء الاصطناعي (${logErr.localizedMessage ?: "خطأ في الحفظ"}): سجل التدخل غير مكتمل."
                     }
@@ -1956,6 +2061,30 @@ class WorkspaceViewModel(
                         decision = AiDecision.PENDING
                     )
                     val logId = logResult.getOrNull()
+                    if (logId != null) {
+                        appendLocalAiLog(
+                            AiInterventionLog(
+                                id = logId,
+                                interventionId = logId,
+                                userId = currentUserId,
+                                projectId = projectId,
+                                sectionId = section.id,
+                                targetSectionId = section.id,
+                                assistanceMode = mode.name,
+                                interventionType = AiInterventionType.LANGUAGE_REVIEW.name,
+                                taskLabel = "مراجعة مقطع: ${section.title}",
+                                researcherInstruction = "مراجعة مقطع: ${section.title}",
+                                originalText = result.originalText,
+                                suggestedText = result.suggestedText,
+                                aiSuggestion = result.suggestedText,
+                                rationale = result.rationale,
+                                decision = AiDecision.PENDING.name,
+                                modelName = "gemini-3.8-flash",
+                                logged = true,
+                                timestamp = Timestamp.now()
+                            )
+                        )
+                    }
                     val logWarning = logResult.exceptionOrNull()?.let { logErr ->
                         "تم عرض المقترح، لكن تعذر توثيقه في سجل تدخل الذكاء الاصطناعي (${logErr.localizedMessage ?: "خطأ في الحفظ"}): سجل التدخل غير مكتمل."
                     }
@@ -2005,6 +2134,7 @@ class WorkspaceViewModel(
                     } else {
                         repository.updateAiDecision(currentUserId, projectId, logId, AiDecision.ACCEPTED)
                             .onSuccess {
+                                updateLocalAiLogDecision(logId, AiDecision.ACCEPTED, acceptedText = suggestion.suggestedText)
                                 _message.value = "تم اعتماد التعديل وحفظ النسخة الأصلية في سجل الإصدارات."
                             }
                             .onFailure { logErr ->
@@ -2021,6 +2151,7 @@ class WorkspaceViewModel(
                 } else {
                     repository.updateAiDecision(currentUserId, projectId, logId, AiDecision.REJECTED)
                         .onSuccess {
+                            updateLocalAiLogDecision(logId, AiDecision.REJECTED)
                             _message.value = "تم رفض المقترح والإبقاء على النص الأصلي للباحث."
                         }
                         .onFailure { logErr ->
@@ -2259,6 +2390,17 @@ class WorkspaceViewModel(
                     logId = savedId,
                     logWarning = saveWarning
                 )
+                recordDetailedAiLog(
+                    targetSectionId = null,
+                    assistanceMode = AiAssistanceMode.ANALYTICAL_ASSIST,
+                    interventionType = AiInterventionType.SCIENCE_REVIEW,
+                    taskLabel = "تحليل علمي موثق بالأدلة",
+                    researcherInstruction = cleanQuestion,
+                    originalText = cleanQuestion,
+                    aiSuggestion = ragResult.analysisSummary,
+                    acceptedText = ragResult.analysisSummary,
+                    decision = AiDecision.ACCEPTED
+                )
             }.onFailure { err ->
                 val aiErr = err as? RasheedAiException
                 _ragAnalysisState.value = AiActionState.Error(
@@ -2496,6 +2638,17 @@ class WorkspaceViewModel(
                     logId = savedId,
                     logWarning = saveWarning
                 )
+                recordDetailedAiLog(
+                    targetSectionId = null,
+                    assistanceMode = AiAssistanceMode.ANALYTICAL_ASSIST,
+                    interventionType = AiInterventionType.LEGAL_ANALYSIS,
+                    taskLabel = "تحليل قانوني تونسي",
+                    researcherInstruction = cleanQuestion,
+                    originalText = cleanQuestion,
+                    aiSuggestion = result.analysisNarrative,
+                    acceptedText = result.analysisNarrative,
+                    decision = AiDecision.ACCEPTED
+                )
             }.onFailure { err ->
                 val aiErr = err as? RasheedAiException
                 _legalAnalysisState.value = AiActionState.Error(
@@ -2727,6 +2880,17 @@ class WorkspaceViewModel(
                     logId = savedId,
                     logWarning = saveWarning
                 )
+                recordDetailedAiLog(
+                    targetSectionId = null,
+                    assistanceMode = AiAssistanceMode.ANALYTICAL_ASSIST,
+                    interventionType = AiInterventionType.ISLAMIC_ANALYSIS,
+                    taskLabel = "تحليل شرعي وفقهي",
+                    researcherInstruction = cleanQuestion,
+                    originalText = cleanQuestion,
+                    aiSuggestion = result.analysisNarrative,
+                    acceptedText = result.analysisNarrative,
+                    decision = AiDecision.ACCEPTED
+                )
             }.onFailure { err ->
                 val aiErr = err as? RasheedAiException
                 _islamicAnalysisState.value = AiActionState.Error(
@@ -2842,6 +3006,21 @@ class WorkspaceViewModel(
                 minRequiredStudies = threshold
             ).onSuccess { result ->
                 _gapAnalysisState.value = AiActionState.Success(result)
+                val gapSummaryText = result.possibleGaps
+                    .joinToString("\n") { "${it.gapTitle}: ${it.gapDescription}" }
+                    .ifBlank { result.limitations }
+                    .take(4000)
+                recordDetailedAiLog(
+                    targetSectionId = null,
+                    assistanceMode = AiAssistanceMode.ANALYTICAL_ASSIST,
+                    interventionType = AiInterventionType.PREVIOUS_STUDIES_ANALYSIS,
+                    taskLabel = "تحليل الدراسات السابقة والفجوة البحثية",
+                    researcherInstruction = cleanQuery,
+                    originalText = cleanQuery,
+                    aiSuggestion = gapSummaryText,
+                    acceptedText = gapSummaryText,
+                    decision = AiDecision.ACCEPTED
+                )
             }.onFailure { err ->
                 val aiErr = err as? RasheedAiException
                 _gapAnalysisState.value = AiActionState.Error(
@@ -2928,6 +3107,17 @@ class WorkspaceViewModel(
                     logId = saveRes.getOrNull(),
                     logWarning = saveRes.exceptionOrNull()?.localizedMessage
                 )
+                recordDetailedAiLog(
+                    targetSectionId = null,
+                    assistanceMode = AiAssistanceMode.ANALYTICAL_ASSIST,
+                    interventionType = AiInterventionType.LEGAL_ANALYSIS,
+                    taskLabel = "تحليل الشق القانوني للمقارنة",
+                    researcherInstruction = cleanSubQ,
+                    originalText = cleanSubQ,
+                    aiSuggestion = result.analysisNarrative,
+                    acceptedText = result.analysisNarrative,
+                    decision = AiDecision.ACCEPTED
+                )
             }.onFailure { err ->
                 val aiErr = err as? RasheedAiException
                 _legalAnalysisState.value = AiActionState.Error(
@@ -3007,6 +3197,17 @@ class WorkspaceViewModel(
                     logId = saveRes.getOrNull(),
                     logWarning = saveRes.exceptionOrNull()?.localizedMessage
                 )
+                recordDetailedAiLog(
+                    targetSectionId = null,
+                    assistanceMode = AiAssistanceMode.ANALYTICAL_ASSIST,
+                    interventionType = AiInterventionType.ISLAMIC_ANALYSIS,
+                    taskLabel = "تحليل الشق الشرعي للمقارنة",
+                    researcherInstruction = cleanSubQ,
+                    originalText = cleanSubQ,
+                    aiSuggestion = result.analysisNarrative,
+                    acceptedText = result.analysisNarrative,
+                    decision = AiDecision.ACCEPTED
+                )
             }.onFailure { err ->
                 val aiErr = err as? RasheedAiException
                 _islamicAnalysisState.value = AiActionState.Error(
@@ -3079,6 +3280,17 @@ class WorkspaceViewModel(
                     data = output,
                     logId = savedId,
                     logWarning = saveWarning
+                )
+                recordDetailedAiLog(
+                    targetSectionId = null,
+                    assistanceMode = AiAssistanceMode.ANALYTICAL_ASSIST,
+                    interventionType = AiInterventionType.COMPARATIVE_ANALYSIS,
+                    taskLabel = "تركيب البحث المقارن",
+                    researcherInstruction = cleanQuestion,
+                    originalText = cleanQuestion,
+                    aiSuggestion = output.comparativeSynthesis,
+                    acceptedText = output.comparativeSynthesis,
+                    decision = AiDecision.ACCEPTED
                 )
             }.onFailure { err ->
                 val aiErr = err as? RasheedAiException
@@ -3223,6 +3435,18 @@ class WorkspaceViewModel(
                     logId = saveRes.getOrNull(),
                     logWarning = warning
                 )
+                if (output.aiInvoked) {
+                    recordDetailedAiLog(
+                        targetSectionId = targetSectionId,
+                        assistanceMode = AiAssistanceMode.EDITORIAL_ASSIST,
+                        interventionType = AiInterventionType.LANGUAGE_REVIEW,
+                        taskLabel = "مراجعة لغوية وأسلوبية (${output.scope.labelAr})",
+                        researcherInstruction = requestedInstruction ?: output.scope.labelAr,
+                        originalText = resolvedSections.joinToString("\n") { it.content }.take(4000),
+                        aiSuggestion = linkedSuggestions.joinToString("\n") { it.proposedText }.take(4000),
+                        decision = AiDecision.PENDING
+                    )
+                }
                 _message.value = if (linkedSuggestions.isEmpty()) {
                     "اكتملت المراجعة اللغوية والأسلوبية (${output.scope.labelAr}) دون ملاحظات جديدة."
                 } else {
@@ -3291,6 +3515,35 @@ class WorkspaceViewModel(
                         item
                     }
                 }
+                val intType = if (suggestion.issueTypeEnum().name in setOf("REPETITION", "TRANSITION_GAP", "STYLE_TONE", "WORDINESS")) {
+                    AiInterventionType.STYLE_REVIEW
+                } else {
+                    AiInterventionType.LANGUAGE_REVIEW
+                }
+                appendLocalAiLog(
+                    AiInterventionLog(
+                        id = "lang_dec_${suggestion.resolvedSuggestionId()}",
+                        interventionId = "lang_dec_${suggestion.resolvedSuggestionId()}",
+                        userId = currentUserId,
+                        projectId = projectId,
+                        sectionId = section.id,
+                        targetSectionId = section.id,
+                        assistanceMode = AiAssistanceMode.EDITORIAL_ASSIST.name,
+                        interventionType = intType.name,
+                        taskLabel = "اعتماد مقترح المراجعة اللغوية (${suggestion.issueTypeEnum().labelAr})",
+                        researcherInstruction = suggestion.issueTypeEnum().labelAr,
+                        originalText = suggestion.originalText,
+                        suggestedText = cleanEdited ?: suggestion.proposedText,
+                        aiSuggestion = suggestion.proposedText,
+                        researcherEdit = if (isEdited) cleanEdited else null,
+                        acceptedText = cleanEdited ?: suggestion.proposedText,
+                        rationale = suggestion.explanation,
+                        decision = if (isEdited) AiDecision.EDITED_ACCEPTED.name else AiDecision.ACCEPTED.name,
+                        modelName = "gemini-3.8-flash",
+                        logged = true,
+                        timestamp = Timestamp.now()
+                    )
+                )
                 _message.value = "تم اعتماد التعديل اللغوي وحفظ النسخة السابقة في سجل الإصدارات."
             }.onFailure { err ->
                 _error.value = err.localizedMessage ?: "تعذّر حفظ التعديل اللغوي في المتن."
@@ -3315,6 +3568,28 @@ class WorkspaceViewModel(
                     item
                 }
             }
+            appendLocalAiLog(
+                AiInterventionLog(
+                    id = "lang_rej_${suggestion.resolvedSuggestionId()}",
+                    interventionId = "lang_rej_${suggestion.resolvedSuggestionId()}",
+                    userId = currentUserId,
+                    projectId = projectId,
+                    sectionId = suggestion.targetRef.sectionId.takeIf { it.isNotBlank() },
+                    targetSectionId = suggestion.targetRef.sectionId.takeIf { it.isNotBlank() },
+                    assistanceMode = AiAssistanceMode.EDITORIAL_ASSIST.name,
+                    interventionType = AiInterventionType.LANGUAGE_REVIEW.name,
+                    taskLabel = "رفض مقترح المراجعة اللغوية",
+                    researcherInstruction = suggestion.issueTypeEnum().labelAr,
+                    originalText = suggestion.originalText,
+                    suggestedText = suggestion.proposedText,
+                    aiSuggestion = suggestion.proposedText,
+                    rationale = suggestion.explanation,
+                    decision = AiDecision.REJECTED.name,
+                    modelName = "gemini-3.8-flash",
+                    logged = true,
+                    timestamp = Timestamp.now()
+                )
+            )
             _message.value = "تم رفض المقترح وبقي متن الباحث دون أي تغيير."
         }
     }
@@ -3628,6 +3903,39 @@ class WorkspaceViewModel(
                         )
                     } else item
                 }
+                val intType = when (suggestion.dimensionEnum()) {
+                    ReviewDimension.LANGUAGE -> AiInterventionType.LANGUAGE_REVIEW
+                    ReviewDimension.STYLE -> AiInterventionType.STYLE_REVIEW
+                    ReviewDimension.METHODOLOGY -> AiInterventionType.METHODOLOGY_REVIEW
+                    ReviewDimension.SCIENCE -> AiInterventionType.SCIENCE_REVIEW
+                    ReviewDimension.TERMINOLOGY -> AiInterventionType.TERMINOLOGY_REVIEW
+                    ReviewDimension.STRUCTURE -> AiInterventionType.STRUCTURE_REVIEW
+                    ReviewDimension.GUIDE_COMPLIANCE -> AiInterventionType.GUIDE_COMPLIANCE
+                }
+                appendLocalAiLog(
+                    AiInterventionLog(
+                        id = logId,
+                        interventionId = logId,
+                        userId = currentUserId,
+                        projectId = projectId,
+                        sectionId = suggestion.targetRef.sectionId.takeIf { it.isNotBlank() },
+                        targetSectionId = suggestion.targetRef.sectionId.takeIf { it.isNotBlank() },
+                        assistanceMode = AiAssistanceMode.ANALYTICAL_ASSIST.name,
+                        interventionType = intType.name,
+                        taskLabel = "اعتماد توصية ${suggestion.dimensionEnum().labelAr} (${suggestion.resolvedIssueLabelAr()})",
+                        researcherInstruction = suggestion.resolvedIssueLabelAr(),
+                        originalText = suggestion.originalText,
+                        suggestedText = cleanEdited ?: suggestion.proposedText,
+                        aiSuggestion = suggestion.proposedText,
+                        researcherEdit = if (isEdited) cleanEdited else null,
+                        acceptedText = cleanEdited ?: suggestion.proposedText,
+                        rationale = suggestion.explanation,
+                        decision = if (isEdited) AiDecision.EDITED_ACCEPTED.name else AiDecision.ACCEPTED.name,
+                        modelName = "gemini-3.8-flash",
+                        logged = true,
+                        timestamp = Timestamp.now()
+                    )
+                )
                 _message.value = "تم تسجيل قرار الباحث في سجل النزاهة دون تعديل تلقائي للمتن."
             }.onFailure { err ->
                 _error.value = err.localizedMessage ?: "تعذّر توثيق قرار الباحث."
@@ -3697,6 +4005,27 @@ class WorkspaceViewModel(
                     logId = saveRes.getOrNull(),
                     logWarning = warning
                 )
+                if (output.aiInvoked) {
+                    val intType = when (dimension) {
+                        ReviewDimension.LANGUAGE -> AiInterventionType.LANGUAGE_REVIEW
+                        ReviewDimension.STYLE -> AiInterventionType.STYLE_REVIEW
+                        ReviewDimension.METHODOLOGY -> AiInterventionType.METHODOLOGY_REVIEW
+                        ReviewDimension.SCIENCE -> AiInterventionType.SCIENCE_REVIEW
+                        ReviewDimension.TERMINOLOGY -> AiInterventionType.TERMINOLOGY_REVIEW
+                        ReviewDimension.STRUCTURE -> AiInterventionType.STRUCTURE_REVIEW
+                        ReviewDimension.GUIDE_COMPLIANCE -> AiInterventionType.GUIDE_COMPLIANCE
+                    }
+                    recordDetailedAiLog(
+                        targetSectionId = targetSectionId,
+                        assistanceMode = AiAssistanceMode.ANALYTICAL_ASSIST,
+                        interventionType = intType,
+                        taskLabel = "مراجعة ${dimension.labelAr} (${output.scope.labelAr})",
+                        researcherInstruction = dimension.labelAr,
+                        originalText = sections.joinToString("\n") { it.content }.take(4000),
+                        aiSuggestion = linkedSuggestions.joinToString("\n") { it.proposedText }.take(4000),
+                        decision = AiDecision.PENDING
+                    )
+                }
                 _message.value = if (linkedSuggestions.isEmpty()) {
                     "اكتملت مراجعة ${dimension.labelAr} (${output.scope.labelAr}) دون ملاحظات جديدة."
                 } else {
@@ -3712,6 +4041,436 @@ class WorkspaceViewModel(
                 )
             }
         }
+    }
+
+    // --- Prompt 9 Actions: Academic Integrity & Research Transparency ---
+
+    fun updateSimilarityConfiguration(
+        similarityThreshold: Double,
+        commonPhrases: List<String>,
+        excludedSources: List<String>
+    ) {
+        val cleanThreshold = similarityThreshold.coerceIn(0.1, 0.99)
+        val cleanPhrases = commonPhrases.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val cleanExcluded = excludedSources.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        _localSimilarityThresholdOverride.value = cleanThreshold
+        _localCommonPhrasesOverride.value = cleanPhrases
+        _localExcludedSourcesOverride.value = cleanExcluded
+
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.updateProjectSimilarityConfig(
+                userId = currentUserId,
+                projectId = projectId,
+                similarityThreshold = cleanThreshold,
+                commonPhrases = cleanPhrases,
+                excludedSources = cleanExcluded
+            ).onSuccess {
+                _message.value = "تم حفظ إعدادات فحص التقارب النصي."
+            }.onFailure { err ->
+                // Preserve local overrides for offline mode while surfacing error if cloud failed
+                _error.value = err.localizedMessage ?: "تعذّر حفظ إعدادات المطابقة في السحابة."
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun runCitationInspection(
+        sectionsOverride: List<DocumentSection>? = null,
+        footnotesOverride: List<FootnoteRecord>? = null,
+        sourcesOverride: List<SourceRecord>? = null,
+        passagesOverride: List<SourcePassage>? = null
+    ) {
+        runIntegrityAuditInternal(
+            checkType = IntegrityCheckType.CITATION_INSPECTION,
+            runCitations = true,
+            runSimilarity = false,
+            thresholdOverride = null,
+            commonPhrasesOverride = null,
+            excludedSourcesOverride = null,
+            sectionsOverride = sectionsOverride,
+            footnotesOverride = footnotesOverride,
+            sourcesOverride = sourcesOverride,
+            passagesOverride = passagesOverride
+        )
+    }
+
+    fun runSimilarityDetection(
+        thresholdOverride: Double? = null,
+        commonPhrasesOverride: List<String>? = null,
+        excludedSourcesOverride: List<String>? = null,
+        sectionsOverride: List<DocumentSection>? = null,
+        footnotesOverride: List<FootnoteRecord>? = null,
+        sourcesOverride: List<SourceRecord>? = null,
+        passagesOverride: List<SourcePassage>? = null
+    ) {
+        runIntegrityAuditInternal(
+            checkType = IntegrityCheckType.SIMILARITY_DETECTION,
+            runCitations = false,
+            runSimilarity = true,
+            thresholdOverride = thresholdOverride,
+            commonPhrasesOverride = commonPhrasesOverride,
+            excludedSourcesOverride = excludedSourcesOverride,
+            sectionsOverride = sectionsOverride,
+            footnotesOverride = footnotesOverride,
+            sourcesOverride = sourcesOverride,
+            passagesOverride = passagesOverride
+        )
+    }
+
+    fun runFullIntegrityAudit(
+        thresholdOverride: Double? = null,
+        commonPhrasesOverride: List<String>? = null,
+        excludedSourcesOverride: List<String>? = null,
+        sectionsOverride: List<DocumentSection>? = null,
+        footnotesOverride: List<FootnoteRecord>? = null,
+        sourcesOverride: List<SourceRecord>? = null,
+        passagesOverride: List<SourcePassage>? = null
+    ) {
+        runIntegrityAuditInternal(
+            checkType = IntegrityCheckType.FULL_INTEGRITY_AUDIT,
+            runCitations = true,
+            runSimilarity = true,
+            thresholdOverride = thresholdOverride,
+            commonPhrasesOverride = commonPhrasesOverride,
+            excludedSourcesOverride = excludedSourcesOverride,
+            sectionsOverride = sectionsOverride,
+            footnotesOverride = footnotesOverride,
+            sourcesOverride = sourcesOverride,
+            passagesOverride = passagesOverride
+        )
+    }
+
+    private fun runIntegrityAuditInternal(
+        checkType: IntegrityCheckType,
+        runCitations: Boolean,
+        runSimilarity: Boolean,
+        thresholdOverride: Double?,
+        commonPhrasesOverride: List<String>?,
+        excludedSourcesOverride: List<String>?,
+        sectionsOverride: List<DocumentSection>?,
+        footnotesOverride: List<FootnoteRecord>?,
+        sourcesOverride: List<SourceRecord>?,
+        passagesOverride: List<SourcePassage>?
+    ) {
+        val baseProject = currentProjectOrDefault()
+        val effectiveProject = baseProject.copy(
+            similarityThreshold = thresholdOverride
+                ?: _localSimilarityThresholdOverride.value
+                ?: baseProject.resolvedSimilarityThreshold(),
+            commonPhrases = commonPhrasesOverride
+                ?: _localCommonPhrasesOverride.value
+                ?: baseProject.commonPhrases,
+            excludedSources = excludedSourcesOverride
+                ?: _localExcludedSourcesOverride.value
+                ?: baseProject.excludedSources
+        )
+        val sections = withAppliedUnsavedDrafts(sectionsOverride ?: currentSectionsSnapshot())
+        val footnotes = footnotesOverride ?: (footnotesState.value as? UiState.Success)?.data.orEmpty()
+        val sources = sourcesOverride ?: (sourceRecordsState.value as? UiState.Success)?.data.orEmpty()
+        val passages = passagesOverride ?: (projectPassagesState.value as? UiState.Success)?.data.orEmpty()
+
+        val checkId = "chk_${System.currentTimeMillis()}"
+        viewModelScope.launch {
+            _isRunningIntegrityCheck.value = true
+            try {
+                val issues = if (runCitations) {
+                    AcademicIntegrityEngine.inspectCitations(
+                        project = effectiveProject,
+                        sections = sections,
+                        footnotes = footnotes,
+                        sources = sources,
+                        passages = passages,
+                        checkId = checkId
+                    )
+                } else {
+                    emptyList()
+                }
+                val candidates = if (runSimilarity) {
+                    AcademicIntegrityEngine.detectSimilarity(
+                        project = effectiveProject,
+                        sections = sections,
+                        footnotes = footnotes,
+                        passages = passages,
+                        thresholdOverride = effectiveProject.resolvedSimilarityThreshold(),
+                        commonPhrasesOverride = effectiveProject.commonPhrases,
+                        excludedSourcesOverride = effectiveProject.excludedSources,
+                        checkId = checkId
+                    )
+                } else {
+                    emptyList()
+                }
+                val summaryAr = buildString {
+                    append(checkType.labelAr)
+                    if (runCitations) append(" • تنبيهات التوثيق: ${issues.size}")
+                    if (runSimilarity) append(" • حالات التقارب النصي: ${candidates.size}")
+                }
+                val checkRecord = IntegrityCheckRecord(
+                    id = checkId,
+                    checkId = checkId,
+                    userId = currentUserId,
+                    projectId = projectId,
+                    checkType = checkType.name,
+                    similarityThreshold = effectiveProject.resolvedSimilarityThreshold(),
+                    totalIssues = issues.size.toLong(),
+                    totalCandidates = candidates.size.toLong(),
+                    summaryAr = summaryAr,
+                    createdAt = Timestamp.now(),
+                    updatedAt = Timestamp.now()
+                )
+
+                _localIntegrityChecks.value = listOf(checkRecord) + _localIntegrityChecks.value
+                if (runCitations) {
+                    _localIntegrityIssues.value = issues
+                }
+                if (runSimilarity) {
+                    _localSimilarityCandidates.value = candidates
+                }
+
+                // Only persist similarity candidates that reference real passages in the project library
+                val validPassagesById = passages.map { it.resolvedPassageId() }.toSet()
+                val persistableCandidates = candidates.filter { it.sourcePassageId in validPassagesById }
+                repository.saveIntegrityCheckResults(
+                    userId = currentUserId,
+                    projectId = projectId,
+                    check = checkRecord,
+                    issues = issues,
+                    candidates = persistableCandidates
+                )
+
+                generateIntegrityReport(
+                    sectionsOverride = sections,
+                    footnotesOverride = footnotes,
+                    sourcesOverride = sources,
+                    passagesOverride = passages
+                )
+                _message.value = "اكتمل ${checkType.labelAr} (تنبيهات استرشادية فقط دون تعديل المتن)."
+            } finally {
+                _isRunningIntegrityCheck.value = false
+            }
+        }
+    }
+
+    fun updateIntegrityIssueStatus(issueId: String, status: IssueResolutionStatus) {
+        if (issueId.isBlank()) return
+        _localIntegrityIssues.value = _localIntegrityIssues.value.map { issue ->
+            if (issue.resolvedIssueId() == issueId) {
+                issue.copy(status = status.name, updatedAt = Timestamp.now())
+            } else issue
+        }
+        viewModelScope.launch {
+            repository.updateIntegrityIssueStatus(
+                userId = currentUserId,
+                projectId = projectId,
+                issueId = issueId,
+                status = status
+            ).onSuccess {
+                _message.value = "تم تحديث حالة التنبيه إلى: ${status.labelAr}"
+            }.onFailure { err ->
+                _error.value = err.localizedMessage ?: "تعذّر تحديث حالة التنبيه."
+            }
+        }
+    }
+
+    fun selectSimilarityCandidateForComparison(candidate: SimilarityCandidate?) {
+        _selectedSimilarityCandidateForComparison.value = candidate
+    }
+
+    fun saveOwnershipTestAnswers(
+        sectionId: String,
+        sectionTitle: String,
+        answers: List<OwnershipQuestionAnswer>,
+        existingTestId: String? = null
+    ) {
+        val cleanTitle = sectionTitle.trim().ifEmpty { "مبحث غير مسمى" }
+        val sanitizedAnswers = AcademicIntegrityEngine.OWNERSHIP_QUESTIONS.mapIndexed { idx, qText ->
+            val provided = answers.firstOrNull { it.questionIndex == idx }?.answer?.trim().orEmpty()
+            OwnershipQuestionAnswer(questionIndex = idx, questionAr = qText, answer = provided)
+        }
+        if (sanitizedAnswers.all { it.answer.isBlank() }) {
+            _error.value = "يرجى الإجابة عن سؤال واحد على الأقل قبل حفظ بطاقة الاستعداد للمناقشة."
+            return
+        }
+        val testId = existingTestId?.takeIf { it.isNotBlank() } ?: "own_${UUID.randomUUID().toString().take(12)}"
+        val record = OwnershipTestRecord(
+            id = testId,
+            testId = testId,
+            userId = currentUserId,
+            projectId = projectId,
+            sectionId = sectionId.trim(),
+            sectionTitle = cleanTitle,
+            questionsAndAnswers = sanitizedAnswers,
+            disclaimerAr = AcademicIntegrityEngine.OWNERSHIP_TEST_DISCLAIMER,
+            completedAt = if (sanitizedAnswers.all { it.answer.isNotBlank() }) Timestamp.now() else null,
+            createdAt = Timestamp.now(),
+            updatedAt = Timestamp.now()
+        )
+        _localOwnershipTests.value = mergeById(listOf(record), _localOwnershipTests.value) { it.resolvedTestId() }
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.saveOwnershipTest(currentUserId, projectId, record)
+                .onSuccess {
+                    _message.value = "تم حفظ إجابات الاستعداد للمناقشة (أداة تعليمية للباحث فقط)."
+                    generateIntegrityReport()
+                }
+                .onFailure { err ->
+                    _error.value = err.localizedMessage ?: "تعذّر حفظ بطاقة الاستعداد للمناقشة."
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun deleteOwnershipTest(testId: String) {
+        if (testId.isBlank()) return
+        _localOwnershipTests.value = _localOwnershipTests.value.filterNot { it.resolvedTestId() == testId }
+        viewModelScope.launch {
+            repository.deleteOwnershipTest(currentUserId, projectId, testId)
+                .onSuccess {
+                    _message.value = "تم حذف بطاقة الاستعداد للمناقشة."
+                    generateIntegrityReport()
+                }
+                .onFailure { err ->
+                    _error.value = err.localizedMessage ?: "تعذّر حذف بطاقة الاستعداد."
+                }
+        }
+    }
+
+    fun generateIntegrityReport(
+        sectionsOverride: List<DocumentSection>? = null,
+        footnotesOverride: List<FootnoteRecord>? = null,
+        sourcesOverride: List<SourceRecord>? = null,
+        passagesOverride: List<SourcePassage>? = null,
+        aiLogsOverride: List<AiInterventionLog>? = null,
+        revisionsOverride: List<RevisionEntry>? = null,
+        ownershipTestsOverride: List<OwnershipTestRecord>? = null
+    ): IntegrityReport {
+        val baseProject = currentProjectOrDefault()
+        val effectiveProject = baseProject.copy(
+            similarityThreshold = _localSimilarityThresholdOverride.value
+                ?: baseProject.resolvedSimilarityThreshold(),
+            commonPhrases = _localCommonPhrasesOverride.value ?: baseProject.commonPhrases,
+            excludedSources = _localExcludedSourcesOverride.value ?: baseProject.excludedSources
+        )
+        val sections = withAppliedUnsavedDrafts(sectionsOverride ?: currentSectionsSnapshot())
+        val footnotes = footnotesOverride ?: (footnotesState.value as? UiState.Success)?.data.orEmpty()
+        val sources = sourcesOverride ?: (sourceRecordsState.value as? UiState.Success)?.data.orEmpty()
+        val passages = passagesOverride ?: (projectPassagesState.value as? UiState.Success)?.data.orEmpty()
+        val logs = aiLogsOverride ?: activeAiLogs.value
+        val revisions = revisionsOverride ?: (revisionsState.value as? UiState.Success)?.data.orEmpty()
+        val ownershipTests = ownershipTestsOverride ?: activeOwnershipTests.value
+
+        val existingIssues = activeIntegrityIssues.value.takeIf { it.isNotEmpty() }
+        val existingCandidates = activeSimilarityCandidates.value.takeIf { it.isNotEmpty() }
+
+        val report = AcademicIntegrityEngine.generateIntegrityReport(
+            project = effectiveProject,
+            sections = sections,
+            footnotes = footnotes,
+            sources = sources,
+            passages = passages,
+            aiLogs = logs,
+            revisions = revisions,
+            ownershipTests = ownershipTests,
+            existingIssues = existingIssues,
+            existingCandidates = existingCandidates
+        )
+        _integrityReportState.value = report
+        return report
+    }
+
+    private suspend fun recordDetailedAiLog(
+        targetSectionId: String?,
+        assistanceMode: AiAssistanceMode,
+        interventionType: AiInterventionType,
+        taskLabel: String,
+        researcherInstruction: String,
+        originalText: String,
+        aiSuggestion: String,
+        researcherEdit: String? = null,
+        acceptedText: String? = null,
+        rationale: String? = null,
+        decision: AiDecision = AiDecision.PENDING,
+        modelName: String = "gemini-3.8-flash"
+    ): String {
+        val remoteRes = runCatching {
+            repository.logDetailedAiIntervention(
+                userId = currentUserId,
+                projectId = projectId,
+                targetSectionId = targetSectionId,
+                mode = assistanceMode,
+                interventionType = interventionType,
+                taskLabel = taskLabel,
+                researcherInstruction = researcherInstruction,
+                originalText = originalText,
+                aiSuggestion = aiSuggestion,
+                researcherEdit = researcherEdit,
+                acceptedText = acceptedText,
+                rationale = rationale,
+                decision = decision,
+                modelName = modelName
+            )
+        }.getOrElse { Result.failure(it) }
+
+        val resolvedId = remoteRes.getOrNull() ?: "ai_log_${UUID.randomUUID().toString().take(12)}"
+        appendLocalAiLog(
+            AiInterventionLog(
+                id = resolvedId,
+                interventionId = resolvedId,
+                userId = currentUserId,
+                projectId = projectId,
+                sectionId = targetSectionId,
+                targetSectionId = targetSectionId,
+                assistanceMode = assistanceMode.name,
+                interventionType = interventionType.name,
+                taskLabel = taskLabel,
+                researcherInstruction = researcherInstruction,
+                originalText = originalText,
+                suggestedText = acceptedText ?: aiSuggestion,
+                aiSuggestion = aiSuggestion,
+                researcherEdit = researcherEdit,
+                acceptedText = acceptedText,
+                rationale = rationale,
+                decision = decision.name,
+                modelName = modelName,
+                logged = true,
+                timestamp = Timestamp.now()
+            )
+        )
+        return resolvedId
+    }
+
+    private fun appendLocalAiLog(log: AiInterventionLog) {
+        _localAiLogs.value = mergeById(listOf(log), _localAiLogs.value) { it.resolvedInterventionId() }
+    }
+
+    private fun updateLocalAiLogDecision(
+        logId: String,
+        decision: AiDecision,
+        researcherEdit: String? = null,
+        acceptedText: String? = null
+    ) {
+        _localAiLogs.value = _localAiLogs.value.map { item ->
+            if (item.resolvedInterventionId() == logId) {
+                item.copy(
+                    decision = decision.name,
+                    researcherEdit = researcherEdit ?: item.researcherEdit,
+                    acceptedText = acceptedText ?: item.acceptedText
+                )
+            } else item
+        }
+    }
+
+    private fun <T> mergeById(primary: List<T>, secondary: List<T>, idSelector: (T) -> String): List<T> {
+        val map = linkedMapOf<String, T>()
+        primary.forEach { item ->
+            val key = idSelector(item)
+            if (key.isNotBlank()) map[key] = item
+        }
+        secondary.forEach { item ->
+            val key = idSelector(item)
+            if (key.isNotBlank() && !map.containsKey(key)) map[key] = item
+        }
+        return map.values.toList()
     }
 
     private fun currentProjectOrDefault(): ResearchProject =

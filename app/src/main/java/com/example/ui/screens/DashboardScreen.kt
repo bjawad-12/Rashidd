@@ -435,11 +435,11 @@ private fun DashboardQuickOverviewGrid(
                 onClick = { onOpenModule(WorkspaceModule.SUPERVISOR_NOTES) }
             ),
             QuickTileData(
-                title = "المطابقة والنزاهة",
-                subtitle = "سجل التعديلات وتدخلات الذكاء الاصطناعي",
+                title = "النزاهة العلمية",
+                subtitle = "فحص التوثيق والتقارب وسجل الذكاء الاصطناعي",
                 icon = Icons.Default.Checklist,
                 enabled = activeProject != null,
-                onClick = { onOpenModule(WorkspaceModule.INTEGRITY_REVIEW) }
+                onClick = { onOpenModule(WorkspaceModule.INTEGRITY) }
             )
         )
 
