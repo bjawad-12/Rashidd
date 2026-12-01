@@ -139,7 +139,8 @@ fun ManuscriptEditorModule(
         footnoteId: String,
         onTextUpdated: (String) -> Unit
     ) -> Unit = { _, _, _, _ -> },
-    onOpenFootnotesModule: () -> Unit = {}
+    onOpenFootnotesModule: () -> Unit = {},
+    onOpenAiSettings: () -> Unit = {}
 ) {
     val activeSection = sections.firstOrNull { it.id == selectedSectionId } ?: sections.firstOrNull()
     var newSectionTitle by remember { mutableStateOf("") }
@@ -443,6 +444,7 @@ fun ManuscriptEditorModule(
                                             val catLabel = when (cat) {
                                                 AiErrorCategory.TRANSIENT_OVERLOAD -> "ضغط مؤقت على الخدمة"
                                                 AiErrorCategory.NETWORK_FAILURE -> "انقطاع الاتصال"
+                                                AiErrorCategory.QUOTA_EXCEEDED -> "نفاذ حصة مفاتيح API"
                                                 AiErrorCategory.OTHER -> "تعذّر التنفيذ"
                                             }
                                             Text(
@@ -457,6 +459,14 @@ fun ManuscriptEditorModule(
                                             color = MaterialTheme.colorScheme.onErrorContainer,
                                             style = MaterialTheme.typography.bodySmall
                                         )
+                                        if (paragraphReviewState.category == AiErrorCategory.QUOTA_EXCEEDED) {
+                                            OutlinedButton(
+                                                onClick = onOpenAiSettings,
+                                                modifier = Modifier.testTag("paragraph_manage_api_keys_button")
+                                            ) {
+                                                Text("إدارة مفاتيح API")
+                                            }
+                                        }
                                     }
                                 }
                             }

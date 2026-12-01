@@ -28,6 +28,7 @@ import com.example.data.guides.LocalGuideStorage
 import com.example.data.repository.ResearchRepository
 import com.example.data.sources.LocalSourceStorage
 import com.example.data.sources.SourceDocumentProcessor
+import com.example.ui.screens.AISettingsModule
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CreateProjectScreen
 import com.example.ui.screens.DashboardScreen
@@ -60,6 +61,7 @@ private object RasheedRoutes {
     const val DASHBOARD = "dashboard"
     const val PROFILE = "profile"
     const val CREATE_PROJECT = "create_project"
+    const val AI_SETTINGS = "ai_settings"
     const val WORKSPACE = "workspace/{projectId}/{module}"
 
     fun workspace(projectId: String, module: WorkspaceModule): String =
@@ -115,6 +117,9 @@ private fun AuthenticatedRasheedApp(currentUserId: String) {
                     mainViewModel.clearMessages()
                     navController.navigate(RasheedRoutes.PROFILE)
                 },
+                onOpenAiSettings = {
+                    navController.navigate(RasheedRoutes.AI_SETTINGS)
+                },
                 onCreateProject = {
                     mainViewModel.clearMessages()
                     navController.navigate(RasheedRoutes.CREATE_PROJECT)
@@ -138,6 +143,15 @@ private fun AuthenticatedRasheedApp(currentUserId: String) {
                 onSaveProfile = { name, univ, coll, dept, deg, disc, fine, lang, guide ->
                     mainViewModel.saveProfile(name, univ, coll, dept, deg, disc, fine, lang, guide)
                 },
+                onOpenAiSettings = {
+                    navController.navigate(RasheedRoutes.AI_SETTINGS)
+                },
+                onBack = { navController.popBackStack() }
+            )
+        }
+
+        composable(RasheedRoutes.AI_SETTINGS) {
+            AISettingsModule(
                 onBack = { navController.popBackStack() }
             )
         }
@@ -184,7 +198,7 @@ private fun AuthenticatedRasheedApp(currentUserId: String) {
                 factory = viewModelFactory {
                     initializer {
                         val app = checkNotNull(this[APPLICATION_KEY])
-                        val aiService = FirebaseRasheedAiService()
+                        val aiService = com.example.data.ai.AIEngineFactory.createService(app)
                         val guideStorage = LocalGuideStorage(app)
                         val guideProcessor = GuideDocumentProcessor(
                             appContext = app,
@@ -215,8 +229,12 @@ private fun AuthenticatedRasheedApp(currentUserId: String) {
             WorkspaceShell(
                 viewModel = workspaceViewModel,
                 initialModule = initialModule,
+                onOpenAiSettings = {
+                    navController.navigate(RasheedRoutes.AI_SETTINGS)
+                },
                 onExitWorkspace = { navController.popBackStack() }
             )
         }
     }
 }
+

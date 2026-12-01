@@ -35,7 +35,9 @@ import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Spellcheck
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.VpnKey
 import com.example.domain.model.ExternalSearchTab
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -100,6 +102,7 @@ enum class WorkspaceModule(val labelAr: String, val icon: ImageVector) {
 fun WorkspaceShell(
     viewModel: WorkspaceViewModel,
     initialModule: WorkspaceModule,
+    onOpenAiSettings: () -> Unit,
     onExitWorkspace: () -> Unit
 ) {
     var currentModule by remember(initialModule) { mutableStateOf(initialModule) }
@@ -331,6 +334,17 @@ fun WorkspaceShell(
                                     )
                                 }
                             }
+                        },
+                        actions = {
+                            IconButton(
+                                onClick = onOpenAiSettings,
+                                modifier = Modifier.testTag("workspace_ai_settings_button")
+                            ) {
+                                Icon(
+                                    Icons.Default.VpnKey,
+                                    contentDescription = "إعدادات الذكاء الاصطناعي ومفاتيح API"
+                                )
+                            }
                         }
                     )
                 },
@@ -356,11 +370,40 @@ fun WorkspaceShell(
                     }
                 }
             ) { innerPadding ->
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
                 ) {
+                    if (error != null) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = error.orEmpty(),
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                if (error!!.contains("مفاتيح") || error!!.contains("الحصة") || error!!.contains("429") || error!!.contains("API")) {
+                                    Button(
+                                        onClick = onOpenAiSettings,
+                                        modifier = Modifier.testTag("button_manage_api_keys")
+                                    ) {
+                                        Text("إدارة مفاتيح API")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                    ) {
                     if (isWide) {
                         NavigationRail(
                             modifier = Modifier.verticalScroll(rememberScrollState())
@@ -445,7 +488,8 @@ fun WorkspaceShell(
                                             problematicReviewState = problematicReviewState,
                                             onUpdateStatus = viewModel::updateProjectStatus,
                                             onRequestProblematicReview = { viewModel.requestProblematicReview(loadedProject) },
-                                            onNavigateModule = { currentModule = it }
+                                            onNavigateModule = { currentModule = it },
+                                            onOpenAiSettings = onOpenAiSettings
                                         )
 
                                         WorkspaceModule.UNIVERSITY_GUIDE -> {
@@ -529,7 +573,8 @@ fun WorkspaceShell(
                                              onInsertFootnote = viewModel::insertFootnoteAtCursor,
                                              onUpdateFootnote = viewModel::updateFootnote,
                                              onDeleteFootnote = viewModel::deleteFootnoteFromSection,
-                                             onOpenFootnotesModule = { currentModule = WorkspaceModule.FOOTNOTES }
+                                             onOpenFootnotesModule = { currentModule = WorkspaceModule.FOOTNOTES },
+                                             onOpenAiSettings = onOpenAiSettings
                                          )
 
                                         WorkspaceModule.FOOTNOTES -> FootnotesAndCitationsModule(
@@ -919,6 +964,7 @@ fun WorkspaceShell(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }

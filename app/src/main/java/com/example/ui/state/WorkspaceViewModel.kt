@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.ai.AiErrorCategory
 import com.example.data.ai.ExtractedSourceMetadata
 import com.example.data.ai.IslamicAnalysisResult
 import com.example.data.ai.LegalAnalysisResult
@@ -2130,6 +2131,9 @@ class WorkspaceViewModel(
                 }
                 .onFailure { err ->
                     val aiErr = err as? RasheedAiException
+                    if (aiErr?.category == AiErrorCategory.QUOTA_EXCEEDED) {
+                        _error.value = aiErr.userMessage
+                    }
                     _problematicReviewState.value = AiActionState.Error(
                         message = aiErr?.userMessage
                             ?: err.localizedMessage
@@ -2204,6 +2208,9 @@ class WorkspaceViewModel(
                 }
                 .onFailure { err ->
                     val aiErr = err as? RasheedAiException
+                    if (aiErr?.category == AiErrorCategory.QUOTA_EXCEEDED) {
+                        _error.value = aiErr.userMessage
+                    }
                     _paragraphReviewState.value = AiActionState.Error(
                         message = aiErr?.userMessage
                             ?: err.localizedMessage
@@ -2509,6 +2516,9 @@ class WorkspaceViewModel(
                 )
             }.onFailure { err ->
                 val aiErr = err as? RasheedAiException
+                if (aiErr?.category == AiErrorCategory.QUOTA_EXCEEDED) {
+                    _error.value = aiErr.userMessage
+                }
                 _ragAnalysisState.value = AiActionState.Error(
                     message = aiErr?.userMessage
                         ?: err.localizedMessage

@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
@@ -81,6 +82,7 @@ fun DashboardScreen(
     profileState: UiState<ResearcherProfile?>,
     projectsState: UiState<List<ResearchProject>>,
     onOpenProfile: () -> Unit,
+    onOpenAiSettings: () -> Unit,
     onCreateProject: () -> Unit,
     onOpenProject: (projectId: String, initialModule: WorkspaceModule) -> Unit,
     onDeleteProject: (projectId: String) -> Unit
@@ -120,6 +122,16 @@ fun DashboardScreen(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = onOpenAiSettings,
+                        modifier = Modifier.testTag("open_ai_settings_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.VpnKey,
+                            contentDescription = "إعدادات الذكاء الاصطناعي",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     IconButton(
                         onClick = onOpenProfile,
                         modifier = Modifier.testTag("open_profile_button")

@@ -109,6 +109,7 @@ data class ParagraphSuggestionResult(
 enum class AiErrorCategory {
     TRANSIENT_OVERLOAD,
     NETWORK_FAILURE,
+    QUOTA_EXCEEDED,
     OTHER
 }
 
@@ -3230,6 +3231,7 @@ class FirebaseRasheedAiService internal constructor(
             val message = when (category) {
                 AiErrorCategory.TRANSIENT_OVERLOAD -> MSG_TRANSIENT_OVERLOAD
                 AiErrorCategory.NETWORK_FAILURE -> MSG_NETWORK_FAILURE
+                AiErrorCategory.QUOTA_EXCEEDED -> "تم استهلاك حصة جميع مفاتيح API. يرجى إضافة مفتاح جديد أو الانتظار."
                 AiErrorCategory.OTHER -> error.localizedMessage?.takeIf { it.isNotBlank() }
                     ?: "تعذّر إتمام الطلب عبر خدمة الذكاء الاصطناعي."
             }

@@ -19,6 +19,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -72,6 +73,7 @@ fun ProfileScreen(
         researchLanguage: ResearchLanguage,
         approvedGuideName: String
     ) -> Unit,
+    onOpenAiSettings: () -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -298,6 +300,18 @@ fun ProfileScreen(
                 }
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+                OutlinedButton(
+                    onClick = onOpenAiSettings,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("open_ai_settings_from_profile")
+                ) {
+                    Icon(Icons.Default.VpnKey, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(modifier = Modifier.padding(4.dp))
+                    Text("إعدادات الذكاء الاصطناعي ومفاتيح API")
+                }
 
                 OutlinedButton(
                     onClick = {

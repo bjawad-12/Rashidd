@@ -72,7 +72,8 @@ fun WorkspaceOverviewModule(
     problematicReviewState: AiActionState<ProblematicReviewResult>,
     onUpdateStatus: (ProjectStatus) -> Unit,
     onRequestProblematicReview: () -> Unit,
-    onNavigateModule: (WorkspaceModule) -> Unit
+    onNavigateModule: (WorkspaceModule) -> Unit,
+    onOpenAiSettings: () -> Unit = {}
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -219,6 +220,7 @@ fun WorkspaceOverviewModule(
                                         val catLabel = when (cat) {
                                             AiErrorCategory.TRANSIENT_OVERLOAD -> "ضغط مؤقت على الخدمة"
                                             AiErrorCategory.NETWORK_FAILURE -> "انقطاع الاتصال"
+                                            AiErrorCategory.QUOTA_EXCEEDED -> "نفاذ حصة مفاتيح API"
                                             AiErrorCategory.OTHER -> "تعذّر التنفيذ"
                                         }
                                         Text(
@@ -233,6 +235,14 @@ fun WorkspaceOverviewModule(
                                         color = MaterialTheme.colorScheme.onErrorContainer,
                                         style = MaterialTheme.typography.bodySmall
                                     )
+                                    if (problematicReviewState.category == AiErrorCategory.QUOTA_EXCEEDED) {
+                                        OutlinedButton(
+                                            onClick = onOpenAiSettings,
+                                            modifier = Modifier.testTag("problematic_manage_api_keys_button")
+                                        ) {
+                                            Text("إدارة مفاتيح API")
+                                        }
+                                    }
                                 }
                             }
                         }
