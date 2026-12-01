@@ -26,6 +26,8 @@ import com.example.domain.model.HeritageNumberingSystem
 import com.example.domain.model.IslamicAnalysisSession
 import com.example.domain.model.IslamicMadhhab
 import com.example.domain.model.IslamicWorkGenre
+import com.example.domain.model.LanguageIssueType
+import com.example.domain.model.LanguageStyleReviewEngine
 import com.example.domain.model.LegalAnalysisSession
 import com.example.domain.model.LegalSourceClass
 import com.example.domain.model.LegalTemporalStatus
@@ -43,6 +45,11 @@ import com.example.domain.model.ResearchProject
 import com.example.domain.model.ResearchSource
 import com.example.domain.model.ResearcherProfile
 import com.example.domain.model.RetrievalSession
+import com.example.domain.model.ReviewScope
+import com.example.domain.model.ReviewSession
+import com.example.domain.model.ReviewSeverity
+import com.example.domain.model.ReviewSuggestion
+import com.example.domain.model.ReviewTargetRef
 import com.example.domain.model.RevisionActionType
 import com.example.domain.model.RevisionEntry
 import com.example.domain.model.RuleApprovalStatus
@@ -55,6 +62,7 @@ import com.example.domain.model.SourceRecord
 import com.example.domain.model.SourceRole
 import com.example.domain.model.SourceType
 import com.example.domain.model.SourceVerificationStatus
+import com.example.domain.model.SuggestionStatus
 import com.example.domain.model.SupervisorNote
 import com.example.domain.model.SupervisorNoteStatus
 import com.example.domain.model.SupervisorNoteType
@@ -2816,6 +2824,232 @@ open class ResearchRepository(
         }
     }
 
+    // --- 9. Academic Language & Style Review (Prompt 8a - Part A) ---
+
+    open fun observeReviewSuggestions(
+        userId: String,
+        projectId: String
+    ): Flow<List<ReviewSuggestion>> {
+        val path = "users/$userId/projects/$projectId/review_suggestions"
+        return safeSnapshotFlow(
+            uid = userId,
+            path = path,
+            opType = OperationType.LIST,
+            upstream = db.collection("users").document(userId)
+                .collection("projects").document(projectId)
+                .collection("review_suggestions")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        ReviewSuggestion::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.createdAt?.seconds ?: 0L }
+                }
+        )
+    }
+
+    open fun observeReviewSessions(
+        userId: String,
+        projectId: String
+    ): Flow<List<ReviewSession>> {
+        val path = "users/$userId/projects/$projectId/review_sessions"
+        return safeSnapshotFlow(
+            uid = userId,
+            path = path,
+            opType = OperationType.LIST,
+            upstream = db.collection("users").document(userId)
+                .collection("projects").document(projectId)
+                .collection("review_sessions")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        ReviewSession::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.startedAt?.seconds ?: 0L }
+                }
+        )
+    }
+
+    open suspend fun saveLanguageReviewSessionAndSuggestions(
+        userId: String,
+        projectId: String,
+        scope: ReviewScope,
+        targetRef: ReviewTargetRef,
+        suggestions: List<ReviewSuggestion>,
+        aiInvoked: Boolean,
+        markCompletedOnCreate: Boolean = false
+    ): Result<String> {
+        val sessionRef = db.collection("users").document(userId)
+            .collection("projects").document(projectId)
+            .collection("review_sessions").document()
+        val sessionId = sessionRef.id
+        val path = sessionRef.path
+
+        return try {
+            val uid = requireUserId(userId)
+            val validRefMap = mapOf(
+                "sectionId" to targetRef.sectionId.take(128),
+                "paragraphIndex" to targetRef.paragraphIndex.coerceIn(0L, 10000L),
+                "startOffset" to targetRef.startOffset.coerceIn(0L, 500000L),
+                "endOffset" to targetRef.endOffset.coerceIn(targetRef.startOffset.coerceIn(0L, 500000L), 500000L)
+            )
+            val sessionPayload = mutableMapOf<String, Any>(
+                "sessionId" to sessionId,
+                "userId" to uid,
+                "projectId" to projectId,
+                "scope" to scope.name,
+                "targetRef" to validRefMap,
+                "language" to LanguageStyleReviewEngine.LANGUAGE_AR,
+                "suggestionsGenerated" to suggestions.size.toLong().coerceIn(0L, 5000L),
+                "suggestionsAccepted" to 0L,
+                "suggestionsRejected" to 0L,
+                "startedAt" to FieldValue.serverTimestamp(),
+                "aiInvoked" to aiInvoked
+            )
+            if (markCompletedOnCreate) {
+                sessionPayload["completedAt"] = FieldValue.serverTimestamp()
+            }
+
+            val suggestionsCol = db.collection("users").document(uid)
+                .collection("projects").document(projectId)
+                .collection("review_suggestions")
+
+            val firstBatch = db.batch()
+            firstBatch.set(sessionRef, sessionPayload)
+            val firstBatchCount = (DELETE_BATCH_LIMIT - 1).coerceAtLeast(1)
+            val head = suggestions.take(firstBatchCount)
+            val tail = suggestions.drop(firstBatchCount)
+
+            fun buildSuggestionPayload(
+                sugId: String,
+                sug: ReviewSuggestion
+            ): Map<String, Any> {
+                val cleanOrig = sug.originalText.take(20000)
+                val cleanProp = sug.proposedText.take(20000)
+                val cleanExp = LanguageStyleReviewEngine.normalizeSingleSentenceArabic(sug.explanation).take(1000)
+                val sRef = mapOf(
+                    "sectionId" to sug.targetRef.sectionId.take(128),
+                    "paragraphIndex" to sug.targetRef.paragraphIndex.coerceIn(0L, 10000L),
+                    "startOffset" to sug.targetRef.startOffset.coerceIn(0L, 500000L),
+                    "endOffset" to sug.targetRef.endOffset.coerceIn(
+                        sug.targetRef.startOffset.coerceIn(0L, 500000L),
+                        500000L
+                    )
+                )
+                return mapOf(
+                    "suggestionId" to sugId,
+                    "userId" to uid,
+                    "projectId" to projectId,
+                    "sessionId" to sessionId,
+                    "scope" to sug.scopeEnum().name,
+                    "targetRef" to sRef,
+                    "passageId" to sug.passageId.ifBlank {
+                        LanguageStyleReviewEngine.buildPassageId(
+                            sug.targetRef.sectionId,
+                            sug.targetRef.paragraphIndex.toInt(),
+                            sug.targetRef.startOffset.toInt(),
+                            sug.targetRef.endOffset.toInt()
+                        )
+                    }.take(160),
+                    "originalText" to cleanOrig,
+                    "proposedText" to cleanProp,
+                    "issueType" to sug.issueTypeEnum().name,
+                    "explanation" to cleanExp,
+                    "severity" to sug.severityEnum().name,
+                    "status" to SuggestionStatus.PENDING.name,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            }
+
+            for (sug in head) {
+                val sugId = sug.resolvedSuggestionId().ifBlank { suggestionsCol.document().id }
+                firstBatch.set(suggestionsCol.document(sugId), buildSuggestionPayload(sugId, sug))
+            }
+            firstBatch.commit().await()
+
+            for (chunk in tail.chunked(DELETE_BATCH_LIMIT)) {
+                val chunkBatch = db.batch()
+                for (sug in chunk) {
+                    val sugId = sug.resolvedSuggestionId().ifBlank { suggestionsCol.document().id }
+                    chunkBatch.set(suggestionsCol.document(sugId), buildSuggestionPayload(sugId, sug))
+                }
+                chunkBatch.commit().await()
+            }
+
+            Result.success(sessionId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    open suspend fun updateReviewSuggestionDecision(
+        userId: String,
+        projectId: String,
+        suggestionId: String,
+        status: SuggestionStatus,
+        researcherEditedText: String? = null
+    ): Result<Unit> {
+        val path = "users/$userId/projects/$projectId/review_suggestions/$suggestionId"
+        return try {
+            val uid = requireUserId(userId)
+            val updates = mutableMapOf<String, Any>(
+                "status" to status.name,
+                "reviewedAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (status == SuggestionStatus.EDITED) {
+                val cleanEdit = researcherEditedText?.trim()?.take(20000).orEmpty()
+                require(cleanEdit.isNotEmpty()) { "يرجى إدخال الصياغة المعدّلة من الباحث." }
+                updates["researcherEditedText"] = cleanEdit
+            }
+            db.collection("users").document(uid)
+                .collection("projects").document(projectId)
+                .collection("review_suggestions").document(suggestionId)
+                .update(updates)
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    open suspend fun completeReviewSession(
+        userId: String,
+        projectId: String,
+        sessionId: String,
+        acceptedCount: Long,
+        rejectedCount: Long
+    ): Result<Unit> {
+        val path = "users/$userId/projects/$projectId/review_sessions/$sessionId"
+        return try {
+            val uid = requireUserId(userId)
+            db.collection("users").document(uid)
+                .collection("projects").document(projectId)
+                .collection("review_sessions").document(sessionId)
+                .update(
+                    mapOf(
+                        "suggestionsAccepted" to acceptedCount.coerceAtLeast(0L),
+                        "suggestionsRejected" to rejectedCount.coerceAtLeast(0L),
+                        "completedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     companion object {
         const val DELETE_BATCH_LIMIT = 450
         val PROJECT_SUBCOLLECTIONS = listOf(
@@ -2831,7 +3065,9 @@ open class ResearchRepository(
             "legal_analyses",
             "islamic_analyses",
             "previous_studies",
-            "comparative_analyses"
+            "comparative_analyses",
+            "review_suggestions",
+            "review_sessions"
         )
 
         fun countWords(text: String): Long {

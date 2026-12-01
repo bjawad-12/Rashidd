@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Output
 import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.Spellcheck
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
@@ -86,6 +87,7 @@ enum class WorkspaceModule(val labelAr: String, val icon: ImageVector) {
     COMPARATIVE_RESEARCH("البحث المقارن", Icons.AutoMirrored.Filled.CompareArrows),
     PREVIOUS_STUDIES("الدراسات السابقة", Icons.AutoMirrored.Filled.ListAlt),
     SUPERVISOR_NOTES("ملاحظات المشرف", Icons.Default.EditNote),
+    LANGUAGE_REVIEW("المراجعة اللغوية", Icons.Default.Spellcheck),
     INTEGRITY_REVIEW("النزاهة والمراجعة", Icons.Default.VerifiedUser),
     EXPORT("الإخراج النهائي", Icons.Default.Output)
 }
@@ -167,6 +169,11 @@ fun WorkspaceShell(
     val selectedIslamicSessionForComparison by viewModel.selectedIslamicSessionForComparison.collectAsStateWithLifecycle()
     val comparativeReadiness by viewModel.comparativeReadiness.collectAsStateWithLifecycle()
     val comparativeAnalysisState by viewModel.comparativeAnalysisState.collectAsStateWithLifecycle()
+    val selectedLanguageScope by viewModel.selectedLanguageScope.collectAsStateWithLifecycle()
+    val activeLanguageSuggestions by viewModel.activeLanguageSuggestions.collectAsStateWithLifecycle()
+    val activeReviewSessions by viewModel.activeReviewSessions.collectAsStateWithLifecycle()
+    val languageReviewOutOfScopeNotices by viewModel.languageReviewOutOfScopeNotices.collectAsStateWithLifecycle()
+    val languageReviewState by viewModel.languageReviewState.collectAsStateWithLifecycle()
 
     LaunchedEffect(message, error) {
         val text = error ?: message
@@ -725,6 +732,42 @@ fun WorkspaceShell(
                                             isBusy = isBusy,
                                             onAddNote = viewModel::addSupervisorNote,
                                             onUpdateStatus = viewModel::updateSupervisorNoteStatus
+                                        )
+
+                                        WorkspaceModule.LANGUAGE_REVIEW -> LanguageReviewModule(
+                                            project = loadedProject,
+                                            sections = sections,
+                                            outlineNodes = outlineNodes,
+                                            unsavedDrafts = unsavedSectionDrafts,
+                                            selectedScope = selectedLanguageScope,
+                                            suggestions = activeLanguageSuggestions,
+                                            sessions = activeReviewSessions,
+                                            outOfScopeNotices = languageReviewOutOfScopeNotices,
+                                            reviewState = languageReviewState,
+                                            isBusy = isBusy,
+                                            onSelectScope = viewModel::setLanguageReviewScope,
+                                            onRunReview = { scopeSel, secId, chapId, paraIdx, sentIdx, useAi ->
+                                                viewModel.runLanguageStyleReview(
+                                                    project = loadedProject,
+                                                    scope = scopeSel,
+                                                    sections = sections,
+                                                    outlineNodes = outlineNodes,
+                                                    targetSectionId = secId,
+                                                    targetChapterNodeId = chapId,
+                                                    targetParagraphIndex = paraIdx,
+                                                    targetSentenceIndex = sentIdx,
+                                                    useAiModel = useAi
+                                                )
+                                            },
+                                            onConfirmAcceptSuggestion = { sug, sec ->
+                                                viewModel.applyLanguageSuggestion(sug, sec, editedText = null)
+                                            },
+                                            onConfirmEditSuggestion = { sug, sec, edited ->
+                                                viewModel.applyLanguageSuggestion(sug, sec, editedText = edited)
+                                            },
+                                            onRejectSuggestion = viewModel::rejectLanguageSuggestion,
+                                            onCompleteSession = viewModel::completeLanguageReviewSession,
+                                            onOpenEditor = { currentModule = WorkspaceModule.EDITOR }
                                         )
 
                                         WorkspaceModule.INTEGRITY_REVIEW -> IntegrityAndReviewModule(

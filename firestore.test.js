@@ -2241,3 +2241,263 @@ test("Prompt 7 Part B ComparativeAnalyses enforces linked independent analyses, 
   await assertSucceeds(projRef.collection("comparative_analyses").get());
   await assertSucceeds(compRef.delete());
 });
+
+test("Prompt 8a Test 10 & 12: review_suggestions enforces Part A issueType enum, PENDING create, EDITED text guard, and cross-user isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const now = new Date(Date.now() - 2000);
+
+  const projRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("projects")
+    .doc("proj_rev_8a");
+  await assertSucceeds(projRef.set(validProjectPayload(ALICE_UID)));
+
+  // 1. Rejects Part B issueType (e.g., METHODOLOGY or TERMINOLOGY)
+  const badPartBRef = projRef.collection("review_suggestions").doc("sug_partb");
+  await assertFails(
+    badPartBRef.set({
+      suggestionId: "sug_partb",
+      userId: ALICE_UID,
+      projectId: "proj_rev_8a",
+      sessionId: "sess_8a_1",
+      scope: "PARAGRAPH",
+      targetRef: { sectionId: "sec_1", paragraphIndex: 0, startOffset: 0, endOffset: 10 },
+      passageId: "sec_sec_1_p0_0_10",
+      originalText: "النص الأصلي",
+      proposedText: "النص المعدل",
+      issueType: "METHODOLOGY",
+      explanation: "تعليل خارج النطاق.",
+      severity: "MAJOR",
+      status: "PENDING",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 2. Rejects creating suggestion directly with status != PENDING
+  const badStatusRef = projRef.collection("review_suggestions").doc("sug_bad_status");
+  await assertFails(
+    badStatusRef.set({
+      suggestionId: "sug_bad_status",
+      userId: ALICE_UID,
+      projectId: "proj_rev_8a",
+      sessionId: "sess_8a_1",
+      scope: "PARAGRAPH",
+      targetRef: { sectionId: "sec_1", paragraphIndex: 0, startOffset: 0, endOffset: 10 },
+      passageId: "sec_sec_1_p0_0_10",
+      originalText: "على الباحثون",
+      proposedText: "على الباحثين",
+      issueType: "GRAMMAR",
+      explanation: "مجرور بالياء.",
+      severity: "MAJOR",
+      status: "ACCEPTED",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 3. Valid PENDING suggestion create succeeds
+  const sugRef = projRef.collection("review_suggestions").doc("sug_ok_1");
+  await assertSucceeds(
+    sugRef.set({
+      suggestionId: "sug_ok_1",
+      userId: ALICE_UID,
+      projectId: "proj_rev_8a",
+      sessionId: "sess_8a_1",
+      scope: "SENTENCE",
+      targetRef: { sectionId: "sec_1", paragraphIndex: 0, startOffset: 6, endOffset: 18 },
+      passageId: "sec_sec_1_p0_6_18",
+      originalText: "على الباحثون",
+      proposedText: "على الباحثين",
+      issueType: "GRAMMAR",
+      explanation: "الاسم المجرور بحرف الجر يُجر بالياء لأنه جمع مذكر سالم.",
+      severity: "MAJOR",
+      status: "PENDING",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 4. Rejects EDITED transition without researcherEditedText or without reviewedAt
+  await assertFails(
+    sugRef.update({
+      status: "EDITED",
+      reviewedAt: new Date(Date.now() - 500),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    sugRef.update({
+      status: "ACCEPTED",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // 5. Valid EDITED transition with researcherEditedText & reviewedAt succeeds
+  await assertSucceeds(
+    sugRef.update({
+      status: "EDITED",
+      researcherEditedText: "على الباحثين المختصين",
+      reviewedAt: new Date(Date.now() - 400),
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // 6. Rejects tampering with immutable originalText / issueType
+  await assertFails(
+    sugRef.update({
+      originalText: "نص مغاير",
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  // 7. Cross-user (Bob) and unauthenticated access denied
+  const bobAliceProj = bobDb.collection("users").doc(ALICE_UID).collection("projects").doc("proj_rev_8a");
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("projects").doc("proj_rev_8a").collection("review_suggestions").get());
+  await assertFails(bobAliceProj.collection("review_suggestions").doc("sug_ok_1").get());
+  await assertFails(bobAliceProj.collection("review_suggestions").get());
+  await assertFails(
+    bobAliceProj.collection("review_suggestions").doc("sug_bob").set({
+      suggestionId: "sug_bob",
+      userId: ALICE_UID,
+      projectId: "proj_rev_8a",
+      sessionId: "sess_8a_1",
+      scope: "SENTENCE",
+      targetRef: { sectionId: "sec_1", paragraphIndex: 0, startOffset: 0, endOffset: 5 },
+      passageId: "sec_sec_1_p0_0_5",
+      originalText: "أصل",
+      proposedText: "مقترح",
+      issueType: "CLARITY",
+      explanation: "غير مصرح.",
+      severity: "MINOR",
+      status: "PENDING",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(bobAliceProj.collection("review_suggestions").doc("sug_ok_1").delete());
+
+  // 8. Owner list & delete succeed
+  await assertSucceeds(projRef.collection("review_suggestions").get());
+  await assertSucceeds(sugRef.delete());
+});
+
+test("Prompt 8a Test 11 & 12: review_sessions enforces immutability once completed and cross-user isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const now = new Date(Date.now() - 2000);
+
+  const projRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("projects")
+    .doc("proj_sess_8a");
+  await assertSucceeds(projRef.set(validProjectPayload(ALICE_UID)));
+
+  // 1. Open session create succeeds
+  const openSessRef = projRef.collection("review_sessions").doc("sess_open_1");
+  await assertSucceeds(
+    openSessRef.set({
+      sessionId: "sess_open_1",
+      userId: ALICE_UID,
+      projectId: "proj_sess_8a",
+      scope: "SECTION",
+      targetRef: { sectionId: "sec_1", paragraphIndex: 0, startOffset: 0, endOffset: 120 },
+      language: "AR",
+      suggestionsGenerated: 4,
+      suggestionsAccepted: 0,
+      suggestionsRejected: 0,
+      startedAt: now,
+      aiInvoked: false,
+    })
+  );
+
+  // 2. Completing open session with valid counts & completedAt succeeds
+  await assertSucceeds(
+    openSessRef.update({
+      suggestionsAccepted: 2,
+      suggestionsRejected: 1,
+      completedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // 3. Updating ALREADY COMPLETED session MUST FAIL (immutable once completed)
+  await assertFails(
+    openSessRef.update({
+      suggestionsAccepted: 3,
+      suggestionsRejected: 1,
+    })
+  );
+
+  // 4. Session created directly with completedAt set MUST ALSO FAIL any update
+  const completedSessRef = projRef.collection("review_sessions").doc("sess_done_1");
+  await assertSucceeds(
+    completedSessRef.set({
+      sessionId: "sess_done_1",
+      userId: ALICE_UID,
+      projectId: "proj_sess_8a",
+      scope: "FULL_RESEARCH",
+      targetRef: { sectionId: "", paragraphIndex: 0, startOffset: 0, endOffset: 0 },
+      language: "AR",
+      suggestionsGenerated: 2,
+      suggestionsAccepted: 1,
+      suggestionsRejected: 1,
+      startedAt: now,
+      completedAt: now,
+      aiInvoked: true,
+    })
+  );
+  await assertFails(
+    completedSessRef.update({
+      suggestionsAccepted: 2,
+    })
+  );
+
+  // 5. Rejects non-AR language or accepted+rejected > generated
+  await assertFails(
+    projRef.collection("review_sessions").doc("sess_bad_lang").set({
+      sessionId: "sess_bad_lang",
+      userId: ALICE_UID,
+      projectId: "proj_sess_8a",
+      scope: "PARAGRAPH",
+      targetRef: { sectionId: "sec_1", paragraphIndex: 0, startOffset: 0, endOffset: 20 },
+      language: "EN",
+      suggestionsGenerated: 1,
+      suggestionsAccepted: 0,
+      suggestionsRejected: 0,
+      startedAt: now,
+      aiInvoked: false,
+    })
+  );
+  await assertFails(
+    projRef.collection("review_sessions").doc("sess_bad_sum").set({
+      sessionId: "sess_bad_sum",
+      userId: ALICE_UID,
+      projectId: "proj_sess_8a",
+      scope: "PARAGRAPH",
+      targetRef: { sectionId: "sec_1", paragraphIndex: 0, startOffset: 0, endOffset: 20 },
+      language: "AR",
+      suggestionsGenerated: 1,
+      suggestionsAccepted: 1,
+      suggestionsRejected: 1,
+      startedAt: now,
+      aiInvoked: false,
+    })
+  );
+
+  // 6. Cross-user & unauthenticated isolation on review_sessions
+  const bobAliceProj = bobDb.collection("users").doc(ALICE_UID).collection("projects").doc("proj_sess_8a");
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("projects").doc("proj_sess_8a").collection("review_sessions").get());
+  await assertFails(bobAliceProj.collection("review_sessions").doc("sess_open_1").get());
+  await assertFails(bobAliceProj.collection("review_sessions").get());
+  await assertFails(bobAliceProj.collection("review_sessions").doc("sess_open_1").delete());
+
+  // Owner read & delete succeed
+  await assertSucceeds(projRef.collection("review_sessions").get());
+  await assertSucceeds(openSessRef.delete());
+});
+

@@ -59,10 +59,14 @@ import com.example.domain.model.IslamicPassageLabel
 import com.example.domain.model.IslamicResearchEngine
 import com.example.domain.model.IslamicRetrievedHit
 import com.example.domain.model.IslamicWorkGenre
+import com.example.domain.model.LanguageIssueType
+import com.example.domain.model.LanguageReviewOutput
+import com.example.domain.model.LanguageStyleReviewEngine
 import com.example.domain.model.LegalAnalysisSession
 import com.example.domain.model.LegalRetrievedHit
 import com.example.domain.model.LegalSourceClass
 import com.example.domain.model.LegalTemporalStatus
+import com.example.domain.model.OutOfScopeNotice
 import com.example.domain.model.OutlineLevel
 import com.example.domain.model.OutlineNode
 import com.example.domain.model.OutlineNodeStatus
@@ -76,6 +80,9 @@ import com.example.domain.model.ResearchProject
 import com.example.domain.model.ResearchSource
 import com.example.domain.model.RetrievalFilter
 import com.example.domain.model.RetrievalSession
+import com.example.domain.model.ReviewScope
+import com.example.domain.model.ReviewSession
+import com.example.domain.model.ReviewSuggestion
 import com.example.domain.model.RevisionActionType
 import com.example.domain.model.RevisionEntry
 import com.example.domain.model.RuleApprovalStatus
@@ -90,6 +97,7 @@ import com.example.domain.model.SourceRecord
 import com.example.domain.model.SourceRole
 import com.example.domain.model.SourceType
 import com.example.domain.model.SourceVerificationStatus
+import com.example.domain.model.SuggestionStatus
 import com.example.domain.model.SupervisorNote
 import com.example.domain.model.SupervisorNoteStatus
 import com.example.domain.model.SupervisorNoteType
@@ -522,6 +530,59 @@ class WorkspaceViewModel(
         MutableStateFlow<AiActionState<ComparativeAnalysisOutput>>(AiActionState.Idle)
     val comparativeAnalysisState: StateFlow<AiActionState<ComparativeAnalysisOutput>> =
         _comparativeAnalysisState.asStateFlow()
+
+    // --- Prompt 8a: Academic Language & Style Review (Part A ONLY) ---
+
+    val reviewSuggestionsState: StateFlow<UiState<List<ReviewSuggestion>>> =
+        repository.observeReviewSuggestions(currentUserId, projectId)
+            .asUiStateFlow(viewModelScope, TAG, "تعذّر تحميل مقترحات المراجعة اللغوية.")
+
+    val reviewSessionsState: StateFlow<UiState<List<ReviewSession>>> =
+        repository.observeReviewSessions(currentUserId, projectId)
+            .asUiStateFlow(viewModelScope, TAG, "تعذّر تحميل سجل جلسات المراجعة اللغوية.")
+
+    private val _localReviewSuggestions = MutableStateFlow<List<ReviewSuggestion>>(emptyList())
+    private val _localReviewSessions = MutableStateFlow<List<ReviewSession>>(emptyList())
+
+    val activeLanguageSuggestions: StateFlow<List<ReviewSuggestion>> =
+        combine(reviewSuggestionsState, _localReviewSuggestions) { remoteUi, localList ->
+            val remote = (remoteUi as? UiState.Success)?.data.orEmpty()
+            val mergedById = linkedMapOf<String, ReviewSuggestion>()
+            remote.forEach { mergedById[it.resolvedSuggestionId()] = it }
+            localList.forEach { localItem ->
+                val id = localItem.resolvedSuggestionId()
+                if (!mergedById.containsKey(id)) {
+                    mergedById[id] = localItem
+                }
+            }
+            mergedById.values.toList()
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val activeReviewSessions: StateFlow<List<ReviewSession>> =
+        combine(reviewSessionsState, _localReviewSessions) { remoteUi, localList ->
+            val remote = (remoteUi as? UiState.Success)?.data.orEmpty()
+            val mergedById = linkedMapOf<String, ReviewSession>()
+            remote.forEach { mergedById[it.resolvedSessionId()] = it }
+            localList.forEach { localItem ->
+                val id = localItem.resolvedSessionId()
+                if (!mergedById.containsKey(id)) {
+                    mergedById[id] = localItem
+                }
+            }
+            mergedById.values.toList()
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val _selectedLanguageScope = MutableStateFlow(ReviewScope.SECTION)
+    val selectedLanguageScope: StateFlow<ReviewScope> = _selectedLanguageScope.asStateFlow()
+
+    private val _languageReviewOutOfScopeNotices = MutableStateFlow<List<OutOfScopeNotice>>(emptyList())
+    val languageReviewOutOfScopeNotices: StateFlow<List<OutOfScopeNotice>> =
+        _languageReviewOutOfScopeNotices.asStateFlow()
+
+    private val _languageReviewState =
+        MutableStateFlow<AiActionState<LanguageReviewOutput>>(AiActionState.Idle)
+    val languageReviewState: StateFlow<AiActionState<LanguageReviewOutput>> =
+        _languageReviewState.asStateFlow()
 
     fun clearFeedback() {
         _message.value = null
@@ -3037,6 +3098,237 @@ class WorkspaceViewModel(
             repository.deleteComparativeAnalysis(currentUserId, projectId, comparisonId)
                 .onSuccess { _message.value = "تم حذف جلسة البحث المقارن." }
                 .onFailure { err -> _error.value = err.localizedMessage ?: "تعذّر حذف جلسة البحث المقارن." }
+            _isBusy.value = false
+        }
+    }
+
+    // --- Prompt 8a: Academic Language & Style Review (Part A ONLY) ---
+
+    fun setLanguageReviewScope(scope: ReviewScope) {
+        _selectedLanguageScope.value = scope
+    }
+
+    fun runLanguageStyleReview(
+        project: ResearchProject,
+        scope: ReviewScope,
+        sections: List<DocumentSection>,
+        outlineNodes: List<OutlineNode> = emptyList(),
+        targetSectionId: String? = null,
+        targetChapterNodeId: String? = null,
+        targetParagraphIndex: Int = 0,
+        targetSentenceIndex: Int = 0,
+        useAiModel: Boolean = false,
+        requestedInstruction: String? = null
+    ) {
+        _selectedLanguageScope.value = scope
+        val resolvedSections = when (scope) {
+            ReviewScope.CHAPTER -> {
+                val chapterNode = outlineNodes.firstOrNull {
+                    it.id == targetChapterNodeId && it.levelEnum() == OutlineLevel.CHAPTER
+                } ?: outlineNodes.firstOrNull { it.levelEnum() == OutlineLevel.CHAPTER }
+                if (chapterNode != null) {
+                    LanguageStyleReviewEngine.resolveChapterSections(chapterNode, outlineNodes, sections)
+                        .ifEmpty { sections }
+                } else {
+                    sections
+                }
+            }
+            ReviewScope.FULL_RESEARCH -> sections
+            ReviewScope.SECTION, ReviewScope.PARAGRAPH, ReviewScope.SENTENCE -> {
+                val sec = sections.firstOrNull { it.id == targetSectionId } ?: sections.firstOrNull()
+                if (sec != null) listOf(sec) else emptyList()
+            }
+        }.map { sec ->
+            val draft = _unsavedSectionDrafts.value[sec.id]
+            if (draft != null) sec.copy(content = draft) else sec
+        }
+
+        if (resolvedSections.isEmpty() || resolvedSections.all { it.content.isBlank() }) {
+            _languageReviewState.value = AiActionState.Error("لا يوجد نص مكتوب في النطاق المختار للمراجعة اللغوية والأسلوبية.")
+            return
+        }
+
+        viewModelScope.launch {
+            _languageReviewState.value = AiActionState.Loading
+            val reviewResult = if (useAiModel) {
+                aiService.reviewLanguageAndStyle(
+                    project = project,
+                    scope = scope,
+                    sections = resolvedSections,
+                    targetSectionId = targetSectionId,
+                    targetParagraphIndex = targetParagraphIndex,
+                    targetSentenceIndex = targetSentenceIndex,
+                    requestedInstruction = requestedInstruction
+                )
+            } else {
+                Result.success(
+                    LanguageStyleReviewEngine.analyzeOffline(
+                        project = project,
+                        scope = scope,
+                        sections = resolvedSections,
+                        targetSectionId = targetSectionId,
+                        targetParagraphIndex = targetParagraphIndex,
+                        targetSentenceIndex = targetSentenceIndex,
+                        requestedInstruction = requestedInstruction
+                    )
+                )
+            }
+
+            reviewResult.onSuccess { output ->
+                _languageReviewOutOfScopeNotices.value = output.outOfScopeNotices
+                val saveRes = repository.saveLanguageReviewSessionAndSuggestions(
+                    userId = currentUserId,
+                    projectId = projectId,
+                    scope = output.scope,
+                    targetRef = output.targetRef,
+                    suggestions = output.suggestions,
+                    aiInvoked = output.aiInvoked,
+                    markCompletedOnCreate = false
+                )
+                val persistedSessionId = saveRes.getOrNull() ?: "local_sess_${System.currentTimeMillis()}"
+                val linkedSuggestions = output.suggestions.map { it.copy(sessionId = persistedSessionId) }
+                _localReviewSuggestions.value = (linkedSuggestions + _localReviewSuggestions.value)
+                    .distinctBy { it.resolvedSuggestionId() }
+                _localReviewSessions.value = listOf(
+                    ReviewSession(
+                        id = persistedSessionId,
+                        sessionId = persistedSessionId,
+                        userId = currentUserId,
+                        projectId = projectId,
+                        scope = output.scope.name,
+                        targetRef = output.targetRef,
+                        language = LanguageStyleReviewEngine.LANGUAGE_AR,
+                        suggestionsGenerated = linkedSuggestions.size.toLong(),
+                        suggestionsAccepted = 0L,
+                        suggestionsRejected = 0L,
+                        aiInvoked = output.aiInvoked
+                    )
+                ) + _localReviewSessions.value
+
+                val warning = saveRes.exceptionOrNull()?.localizedMessage
+                _languageReviewState.value = AiActionState.Success(
+                    data = output.copy(suggestions = linkedSuggestions),
+                    logId = saveRes.getOrNull(),
+                    logWarning = warning
+                )
+                _message.value = if (linkedSuggestions.isEmpty()) {
+                    "اكتملت المراجعة اللغوية والأسلوبية (${output.scope.labelAr}) دون ملاحظات جديدة."
+                } else {
+                    "تم استخراج ${linkedSuggestions.size} مقترحاً لغوياً وأسلوبياً (${output.scope.labelAr}) دون المساس بالمتن."
+                }
+            }.onFailure { err ->
+                val aiErr = err as? RasheedAiException
+                _languageReviewState.value = AiActionState.Error(
+                    message = aiErr?.userMessage
+                        ?: err.localizedMessage
+                        ?: "تعذّر إتمام المراجعة اللغوية والأسلوبية.",
+                    category = aiErr?.category
+                )
+            }
+        }
+    }
+
+    fun applyLanguageSuggestion(
+        suggestion: ReviewSuggestion,
+        section: DocumentSection,
+        editedText: String? = null
+    ) {
+        val currentText = _unsavedSectionDrafts.value[section.id] ?: section.content
+        val cleanEdited = editedText?.trim()?.takeIf { it.isNotEmpty() }
+        val patchedResult = LanguageStyleReviewEngine.applySuggestionToSectionContent(
+            currentContent = currentText,
+            suggestion = suggestion,
+            editedTextOverride = cleanEdited
+        )
+        val newContent = patchedResult.getOrElse { err ->
+            _error.value = err.localizedMessage ?: "تعذّر تطبيق المقترح على المقطع."
+            return
+        }
+
+        val isEdited = cleanEdited != null && cleanEdited != suggestion.proposedText
+        val newStatus = if (isEdited) SuggestionStatus.EDITED else SuggestionStatus.ACCEPTED
+        val actionType = if (isEdited) RevisionActionType.AI_MODIFIED else RevisionActionType.AI_ACCEPTED
+        val reason = "مراجعة لغوية (${suggestion.issueTypeEnum().labelAr}): ${suggestion.explanation.take(120)}"
+
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.saveSectionWithRevision(
+                userId = currentUserId,
+                projectId = projectId,
+                section = section.copy(content = currentText),
+                newContent = newContent,
+                actionType = actionType,
+                changeReason = reason
+            ).onSuccess {
+                clearSectionDraftIfMatches(section.id)
+                syncSectionFootnotesAfterContentChange(section.id, newContent)
+                repository.updateReviewSuggestionDecision(
+                    userId = currentUserId,
+                    projectId = projectId,
+                    suggestionId = suggestion.resolvedSuggestionId(),
+                    status = newStatus,
+                    researcherEditedText = if (newStatus == SuggestionStatus.EDITED) cleanEdited else null
+                )
+                _localReviewSuggestions.value = _localReviewSuggestions.value.map { item ->
+                    if (item.resolvedSuggestionId() == suggestion.resolvedSuggestionId()) {
+                        item.copy(
+                            status = newStatus.name,
+                            researcherEditedText = if (newStatus == SuggestionStatus.EDITED) cleanEdited else null
+                        )
+                    } else {
+                        item
+                    }
+                }
+                _message.value = "تم اعتماد التعديل اللغوي وحفظ النسخة السابقة في سجل الإصدارات."
+            }.onFailure { err ->
+                _error.value = err.localizedMessage ?: "تعذّر حفظ التعديل اللغوي في المتن."
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun rejectLanguageSuggestion(suggestion: ReviewSuggestion) {
+        viewModelScope.launch {
+            repository.updateReviewSuggestionDecision(
+                userId = currentUserId,
+                projectId = projectId,
+                suggestionId = suggestion.resolvedSuggestionId(),
+                status = SuggestionStatus.REJECTED,
+                researcherEditedText = null
+            )
+            _localReviewSuggestions.value = _localReviewSuggestions.value.map { item ->
+                if (item.resolvedSuggestionId() == suggestion.resolvedSuggestionId()) {
+                    item.copy(status = SuggestionStatus.REJECTED.name)
+                } else {
+                    item
+                }
+            }
+            _message.value = "تم رفض المقترح وبقي متن الباحث دون أي تغيير."
+        }
+    }
+
+    fun completeLanguageReviewSession(session: ReviewSession) {
+        if (session.isCompleted()) return
+        val sessionId = session.resolvedSessionId()
+        val matching = activeLanguageSuggestions.value.filter { it.sessionId == sessionId }
+        val acceptedCount = matching.count {
+            it.statusEnum() == SuggestionStatus.ACCEPTED || it.statusEnum() == SuggestionStatus.EDITED
+        }.toLong()
+        val rejectedCount = matching.count { it.statusEnum() == SuggestionStatus.REJECTED }.toLong()
+
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.completeReviewSession(
+                userId = currentUserId,
+                projectId = projectId,
+                sessionId = sessionId,
+                acceptedCount = acceptedCount,
+                rejectedCount = rejectedCount
+            ).onSuccess {
+                _message.value = "تم إغلاق وتوثيق جلسة المراجعة اللغوية بنجاح."
+            }.onFailure { err ->
+                _error.value = err.localizedMessage ?: "تعذّر إغلاق جلسة المراجعة."
+            }
             _isBusy.value = false
         }
     }

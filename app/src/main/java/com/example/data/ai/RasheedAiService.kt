@@ -8,6 +8,7 @@ import com.example.domain.model.ComparativePoint
 import com.example.domain.model.ComparativeResearchEngine
 import com.example.domain.model.ComparativeTermMapping
 import com.example.domain.model.DisciplineCategory
+import com.example.domain.model.DocumentSection
 import com.example.domain.model.ExtractedGuidePage
 import com.example.domain.model.ExtractedRuleCategory
 import com.example.domain.model.GapAnalysisResult
@@ -24,6 +25,9 @@ import com.example.domain.model.IslamicResearchEngine
 import com.example.domain.model.IslamicRetrievedHit
 import com.example.domain.model.IslamicUncertainty
 import com.example.domain.model.IslamicWorkGenre
+import com.example.domain.model.LanguageIssueType
+import com.example.domain.model.LanguageReviewOutput
+import com.example.domain.model.LanguageStyleReviewEngine
 import com.example.domain.model.LegalAnalysisSession
 import com.example.domain.model.LegalAppliedSource
 import com.example.domain.model.LegalClaim
@@ -37,10 +41,13 @@ import com.example.domain.model.LegalVerificationLevel
 import com.example.domain.model.MadhhabPositionEntry
 import com.example.domain.model.PreviousStudiesEngine
 import com.example.domain.model.PreviousStudyRecord
+import com.example.domain.model.RawLanguageSuggestionCandidate
 import com.example.domain.model.ResearchGapHypothesis
 import com.example.domain.model.ResearchProject
 import com.example.domain.model.RetrievalClaim
 import com.example.domain.model.RetrievalQuotation
+import com.example.domain.model.ReviewScope
+import com.example.domain.model.ReviewSeverity
 import com.example.domain.model.RuleConfidence
 import com.example.domain.model.SourceCategory
 import com.example.domain.model.SourcePassage
@@ -220,6 +227,16 @@ interface RasheedAiService {
         text: String,
         modelName: String = FirebaseRasheedAiService.EMBEDDING_MODEL_NAME
     ): Result<List<Double>> = Result.failure(UnsupportedOperationException("Text embeddings require real Firebase AI runtime."))
+
+    suspend fun reviewLanguageAndStyle(
+        project: ResearchProject,
+        scope: ReviewScope,
+        sections: List<DocumentSection>,
+        targetSectionId: String? = null,
+        targetParagraphIndex: Int = 0,
+        targetSentenceIndex: Int = 0,
+        requestedInstruction: String? = null
+    ): Result<LanguageReviewOutput> = Result.failure(UnsupportedOperationException("Language and style review is not configured."))
 }
 
 class FirebaseRasheedAiService internal constructor(
@@ -235,6 +252,7 @@ class FirebaseRasheedAiService internal constructor(
     private val islamicAnalysisInvoker: (suspend (String) -> String?)? = null,
     private val gapAnalysisInvoker: (suspend (String) -> String?)? = null,
     private val comparativeAnalysisInvoker: (suspend (String) -> String?)? = null,
+    private val languageReviewInvoker: (suspend (String) -> String?)? = null,
     private val requestTimeoutMs: Long = REQUEST_TIMEOUT_MS,
     private val retryBackoffMs: List<Long> = RETRY_BACKOFF_MS,
     private val delayFn: suspend (Long) -> Unit = { delay(it) }
@@ -253,6 +271,7 @@ class FirebaseRasheedAiService internal constructor(
         islamicAnalysisInvoker = null,
         gapAnalysisInvoker = null,
         comparativeAnalysisInvoker = null,
+        languageReviewInvoker = null,
         requestTimeoutMs = REQUEST_TIMEOUT_MS,
         retryBackoffMs = RETRY_BACKOFF_MS,
         delayFn = { delay(it) }
@@ -773,6 +792,45 @@ class FirebaseRasheedAiService internal constructor(
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = comparativeAnalysisSchema
+                temperature = 0.15f
+            },
+            systemInstruction = content {
+                text(RASHEED_SYSTEM_INSTRUCTION)
+            }
+        )
+    }
+
+    private val languageReviewSchema = Schema.obj(
+        properties = mapOf(
+            "suggestions" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "sectionId" to Schema.string(description = "معرف المقطع الدقيق الذي ورد فيه النص"),
+                        "paragraphIndex" to Schema.integer(description = "رقم الفقرة الصفري داخل المقطع"),
+                        "originalText" to Schema.string(description = "العبارة الأصلية حرفياً كما وردت في المتن دون تغيير"),
+                        "proposedText" to Schema.string(description = "الصياغة المقترحة بالعربية الأكاديمية الرصينة مع حفظ المعنى"),
+                        "issueType" to Schema.enumeration(
+                            values = LanguageIssueType.entries.map { it.name },
+                            description = "تصنيف الخلل اللغوي أو الأسلوبي فقط (Part A)"
+                        ),
+                        "explanation" to Schema.string(description = "تعليل عربي موجز من جملة واحدة فقط"),
+                        "severity" to Schema.enumeration(
+                            values = ReviewSeverity.entries.map { it.name },
+                            description = "درجة الأهمية: MINOR أو MODERATE أو MAJOR"
+                        )
+                    )
+                ),
+                description = "قائمة المقترحات اللغوية والأسلوبية غير المدمّرة (الجزء أ فقط)"
+            )
+        )
+    )
+
+    private val languageReviewModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = MODEL_NAME,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = languageReviewSchema
                 temperature = 0.15f
             },
             systemInstruction = content {
@@ -2367,6 +2425,132 @@ class FirebaseRasheedAiService internal constructor(
             rawWarnings = rawWarnings,
             hasSufficientEvidenceFlag = hasEvidenceFlag
         )
+    }
+
+    override suspend fun reviewLanguageAndStyle(
+        project: ResearchProject,
+        scope: ReviewScope,
+        sections: List<DocumentSection>,
+        targetSectionId: String?,
+        targetParagraphIndex: Int,
+        targetSentenceIndex: Int,
+        requestedInstruction: String?
+    ): Result<LanguageReviewOutput> {
+        val partBNotices = if (!requestedInstruction.isNullOrBlank()) {
+            LanguageStyleReviewEngine.detectOutOfScopePartB("", requestedInstruction)
+        } else {
+            emptyList()
+        }
+        if (partBNotices.isNotEmpty()) {
+            val baseRef = LanguageStyleReviewEngine.analyzeOffline(
+                project = project,
+                scope = scope,
+                sections = sections,
+                targetSectionId = targetSectionId,
+                targetParagraphIndex = targetParagraphIndex,
+                targetSentenceIndex = targetSentenceIndex,
+                requestedInstruction = requestedInstruction
+            )
+            return Result.success(baseRef)
+        }
+
+        val activeSections = when (scope) {
+            ReviewScope.SENTENCE, ReviewScope.PARAGRAPH, ReviewScope.SECTION -> {
+                val chosen = sections.firstOrNull { it.id == targetSectionId } ?: sections.firstOrNull()
+                if (chosen != null) listOf(chosen) else emptyList()
+            }
+            ReviewScope.CHAPTER, ReviewScope.FULL_RESEARCH -> sections.filter { it.content.isNotBlank() }
+        }
+
+        if (activeSections.isEmpty() || activeSections.all { it.content.isBlank() }) {
+            return Result.failure(
+                RasheedAiException(
+                    category = AiErrorCategory.OTHER,
+                    userMessage = "لا يوجد نص عربي مكتوب في النطاق المحدد للمراجعة اللغوية والأسلوبية."
+                )
+            )
+        }
+
+        val registerGuidance = LanguageStyleReviewEngine.disciplineRegisterGuidance(project.disciplineEnum())
+        val contentPayload = buildString {
+            for (sec in activeSections) {
+                appendLine("=== [SECTION_ID: ${sec.id}] ${sec.title} ===")
+                val paras = LanguageStyleReviewEngine.splitParagraphs(sec.content)
+                when (scope) {
+                    ReviewScope.SENTENCE -> {
+                        val p = paras.firstOrNull { it.paragraphIndex == targetParagraphIndex } ?: paras.firstOrNull()
+                        val s = p?.let { LanguageStyleReviewEngine.splitSentences(it).getOrNull(targetSentenceIndex) ?: LanguageStyleReviewEngine.splitSentences(it).firstOrNull() }
+                        if (p != null && s != null) {
+                            appendLine("[P${p.paragraphIndex}] ${s.text}")
+                        }
+                    }
+                    ReviewScope.PARAGRAPH -> {
+                        val p = paras.firstOrNull { it.paragraphIndex == targetParagraphIndex } ?: paras.firstOrNull()
+                        if (p != null) {
+                            appendLine("[P${p.paragraphIndex}] ${p.text}")
+                        }
+                    }
+                    ReviewScope.SECTION, ReviewScope.CHAPTER, ReviewScope.FULL_RESEARCH -> {
+                        paras.forEach { p ->
+                            appendLine("[P${p.paragraphIndex}] ${p.text}")
+                        }
+                    }
+                }
+            }
+        }.trim()
+
+        val prompt = """
+            المراجعة الأكاديمية للغة والأسلوب فقط (الباب الثامن — الجزء أ فقط) — مشروع: ${project.title}
+            التخصص العلمي: ${project.disciplineEnum().labelAr}
+            $registerGuidance
+            مستوى المراجعة: ${scope.labelAr} (${scope.name})
+
+            النص المطلوب فحصه:
+            $contentPayload
+
+            القواعد الصارمة:
+            1. اقتصر حصراً على المراجعة اللغوية والأسلوبية وفق الفئات الـ13:
+               GRAMMAR (نحو)، MORPHOLOGY (صرف)، SPELLING (إملاء)، PUNCTUATION (ترقيم)، SENTENCE_STRUCTURE (بناء الجملة)، CLARITY (وضوح)، WORDINESS (حشو)، REPETITION (تكرار)، TRANSITION (انتقال)، COHESION (تماسك الفقرة)، LITERAL_TRANSLATION (ترجمة حرفية)، ARTIFICIAL_CONSTRUCTION (تركيب اصطناعي)، GENERIC_AI_STYLE (أسلوب آلي نمطي).
+            2. يُمنع منعاً باتاً تقديم أي ملاحظات منهجية أو علمية أو اصطلاحية أو هيكلية أو متعلقة بدليل الجامعة (تلك تابعة للجزء ب وتُرفض).
+            3. التزم بالفصحى الأكاديمية الطبيعية الملائمة لتخصص البحث مع حفظ المعنى الأصلي للباحث تماماً.
+            4. اجعل explanation جملة عربية واحدة واضحة لكل مقترح، وأدرج originalText حرفياً كما ورد في المتن.
+        """.trimIndent()
+
+        return executeWithResilience(tag = "Language and style review (${scope.name})") {
+            val rawJson = if (languageReviewInvoker != null) {
+                languageReviewInvoker.invoke(prompt)
+            } else {
+                languageReviewModel.generateContent(prompt).text
+            } ?: throw IllegalStateException("أعاد النموذج استجابة فارغة.")
+
+            val json = JSONObject(rawJson)
+            val arr = json.optJSONArray("suggestions")
+            val rawCandidates = buildList {
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        add(
+                            RawLanguageSuggestionCandidate(
+                                sectionId = obj.optString("sectionId").trim(),
+                                paragraphIndex = obj.optInt("paragraphIndex", 0),
+                                originalText = obj.optString("originalText"),
+                                proposedText = obj.optString("proposedText"),
+                                issueTypeRaw = obj.optString("issueType"),
+                                explanation = obj.optString("explanation"),
+                                severityRaw = obj.optString("severity")
+                            )
+                        )
+                    }
+                }
+            }
+            LanguageStyleReviewEngine.sanitizeAiCandidates(
+                project = project,
+                scope = scope,
+                sections = activeSections,
+                candidates = rawCandidates,
+                requestedInstruction = requestedInstruction
+            )
+        }
     }
 
     override suspend fun generateTextEmbedding(

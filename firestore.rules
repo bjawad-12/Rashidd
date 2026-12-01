@@ -549,6 +549,67 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidReviewScope(val) {
+      return val in ['SENTENCE', 'PARAGRAPH', 'SECTION', 'CHAPTER', 'FULL_RESEARCH'];
+    }
+
+    function isValidLanguageIssueType(val) {
+      return val in [
+        'GRAMMAR', 'MORPHOLOGY', 'SPELLING', 'PUNCTUATION', 'SENTENCE_STRUCTURE',
+        'CLARITY', 'WORDINESS', 'REPETITION', 'TRANSITION', 'COHESION',
+        'LITERAL_TRANSLATION', 'ARTIFICIAL_CONSTRUCTION', 'GENERIC_AI_STYLE'
+      ];
+    }
+
+    function isValidReviewTargetRef(ref) {
+      return ref is map &&
+             ref.keys().hasAll(['sectionId', 'paragraphIndex', 'startOffset', 'endOffset']) &&
+             ref.keys().hasOnly(['sectionId', 'paragraphIndex', 'startOffset', 'endOffset']) &&
+             ref.sectionId is string &&
+             ref.sectionId.size() <= 128 &&
+             (ref.sectionId.size() == 0 || isValidId(ref.sectionId)) &&
+             ref.paragraphIndex is int && ref.paragraphIndex >= 0 && ref.paragraphIndex <= 10000 &&
+             ref.startOffset is int && ref.startOffset >= 0 && ref.startOffset <= 500000 &&
+             ref.endOffset is int && ref.endOffset >= ref.startOffset && ref.endOffset <= 500000;
+    }
+
+    function isValidReviewSuggestion(data, userId, projectId, suggestionId) {
+      return data.userId is string && data.userId == userId &&
+             data.projectId is string && data.projectId == projectId &&
+             data.suggestionId is string && data.suggestionId == suggestionId &&
+             data.sessionId is string && isValidId(data.sessionId) &&
+             data.scope is string && isValidReviewScope(data.scope) &&
+             isValidReviewTargetRef(data.targetRef) &&
+             data.passageId is string && data.passageId.size() >= 1 && data.passageId.size() <= 160 &&
+             data.originalText is string && data.originalText.size() >= 1 && data.originalText.size() <= 20000 &&
+             data.proposedText is string && data.proposedText.size() >= 1 && data.proposedText.size() <= 20000 &&
+             data.issueType is string && isValidLanguageIssueType(data.issueType) &&
+             data.explanation is string && data.explanation.size() >= 1 && data.explanation.size() <= 1000 &&
+             data.severity is string && data.severity in ['MINOR', 'MODERATE', 'MAJOR'] &&
+             data.status is string && data.status in ['PENDING', 'ACCEPTED', 'REJECTED', 'EDITED'] &&
+             (!('researcherEditedText' in data) || (data.researcherEditedText is string && data.researcherEditedText.size() >= 1 && data.researcherEditedText.size() <= 20000)) &&
+             (data.status != 'EDITED' || ('researcherEditedText' in data && data.researcherEditedText is string && data.researcherEditedText.size() >= 1)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time &&
+             (!('reviewedAt' in data) || (data.reviewedAt is timestamp && data.reviewedAt <= request.time));
+    }
+
+    function isValidReviewSession(data, userId, projectId, sessionId) {
+      return data.userId is string && data.userId == userId &&
+             data.projectId is string && data.projectId == projectId &&
+             data.sessionId is string && data.sessionId == sessionId &&
+             data.scope is string && isValidReviewScope(data.scope) &&
+             isValidReviewTargetRef(data.targetRef) &&
+             data.language is string && data.language == 'AR' &&
+             data.suggestionsGenerated is int && data.suggestionsGenerated >= 0 && data.suggestionsGenerated <= 5000 &&
+             data.suggestionsAccepted is int && data.suggestionsAccepted >= 0 && data.suggestionsAccepted <= 5000 &&
+             data.suggestionsRejected is int && data.suggestionsRejected >= 0 && data.suggestionsRejected <= 5000 &&
+             data.suggestionsAccepted + data.suggestionsRejected <= data.suggestionsGenerated &&
+             data.startedAt is timestamp && data.startedAt <= request.time &&
+             (!('completedAt' in data) || data.completedAt == null || (data.completedAt is timestamp && data.completedAt <= request.time)) &&
+             data.aiInvoked is bool;
+    }
+
     function isValidSupervisorNote(data, userId, projectId) {
       return data.userId is string && data.userId == userId &&
              data.projectId is string && data.projectId == projectId &&
@@ -1433,6 +1494,99 @@ service cloud.firestore {
                            isValidComparativeAnalysisSession(incoming(), userId, projectId, comparisonId);
 
           allow delete: if isOwner(userId) && isValidId(comparisonId);
+        }
+
+        // 15. Academic Language & Style Review Suggestions (Prompt 8a - Part A)
+        match /review_suggestions/{suggestionId} {
+          allow get: if isOwner(userId) && isValidId(suggestionId);
+          allow list: if isOwner(userId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(suggestionId) &&
+                           projectExists(userId, projectId) &&
+                           incoming().status == 'PENDING' &&
+                           incoming().keys().hasAll([
+                             'suggestionId', 'userId', 'projectId', 'sessionId',
+                             'scope', 'targetRef', 'passageId', 'originalText',
+                             'proposedText', 'issueType', 'explanation', 'severity',
+                             'status', 'createdAt', 'updatedAt'
+                           ]) &&
+                           incoming().keys().hasOnly([
+                             'suggestionId', 'userId', 'projectId', 'sessionId',
+                             'scope', 'targetRef', 'passageId', 'originalText',
+                             'proposedText', 'issueType', 'explanation', 'severity',
+                             'status', 'createdAt', 'updatedAt'
+                           ]) &&
+                           isValidReviewSuggestion(incoming(), userId, projectId, suggestionId);
+
+          allow update: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(suggestionId) &&
+                           isValidReviewSuggestion(incoming(), userId, projectId, suggestionId) &&
+                           incoming().userId == existing().userId &&
+                           incoming().projectId == existing().projectId &&
+                           incoming().suggestionId == existing().suggestionId &&
+                           incoming().sessionId == existing().sessionId &&
+                           incoming().scope == existing().scope &&
+                           incoming().targetRef == existing().targetRef &&
+                           incoming().passageId == existing().passageId &&
+                           incoming().originalText == existing().originalText &&
+                           incoming().proposedText == existing().proposedText &&
+                           incoming().issueType == existing().issueType &&
+                           incoming().explanation == existing().explanation &&
+                           incoming().severity == existing().severity &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'status', 'researcherEditedText', 'reviewedAt', 'updatedAt'
+                           ]) &&
+                           (incoming().status == 'PENDING' || ('reviewedAt' in incoming() && incoming().reviewedAt is timestamp));
+
+          allow delete: if isOwner(userId) && isValidId(suggestionId);
+        }
+
+        // 16. Academic Language & Style Review Sessions (Prompt 8a - Immutable once completed)
+        match /review_sessions/{sessionId} {
+          allow get: if isOwner(userId) && isValidId(sessionId);
+          allow list: if isOwner(userId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(sessionId) &&
+                           projectExists(userId, projectId) &&
+                           incoming().keys().hasAll([
+                             'sessionId', 'userId', 'projectId', 'scope',
+                             'targetRef', 'language', 'suggestionsGenerated',
+                             'suggestionsAccepted', 'suggestionsRejected',
+                             'startedAt', 'aiInvoked'
+                           ]) &&
+                           incoming().keys().hasOnly([
+                             'sessionId', 'userId', 'projectId', 'scope',
+                             'targetRef', 'language', 'suggestionsGenerated',
+                             'suggestionsAccepted', 'suggestionsRejected',
+                             'startedAt', 'completedAt', 'aiInvoked'
+                           ]) &&
+                           isValidReviewSession(incoming(), userId, projectId, sessionId);
+
+          allow update: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(sessionId) &&
+                           isValidReviewSession(incoming(), userId, projectId, sessionId) &&
+                           (!('completedAt' in existing()) || existing().completedAt == null) &&
+                           incoming().userId == existing().userId &&
+                           incoming().projectId == existing().projectId &&
+                           incoming().sessionId == existing().sessionId &&
+                           incoming().scope == existing().scope &&
+                           incoming().targetRef == existing().targetRef &&
+                           incoming().language == existing().language &&
+                           incoming().suggestionsGenerated == existing().suggestionsGenerated &&
+                           incoming().startedAt == existing().startedAt &&
+                           incoming().aiInvoked == existing().aiInvoked &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'suggestionsAccepted', 'suggestionsRejected', 'completedAt'
+                           ]);
+
+          allow delete: if isOwner(userId) && isValidId(sessionId);
         }
       }
     }

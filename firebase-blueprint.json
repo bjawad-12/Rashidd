@@ -622,6 +622,66 @@
         "pointsOfAgreement", "pointsOfDifference", "comparativeSynthesis",
         "methodologicalWarnings", "hasSufficientEvidence", "createdAt", "updatedAt"
       ]
+    },
+    "ReviewSuggestion": {
+      "title": "ReviewSuggestion",
+      "description": "Non-destructive Arabic language and style review suggestion (Prompt 8a - Part A only) anchored to a section passage and offset.",
+      "type": "object",
+      "properties": {
+        "suggestionId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128 },
+        "projectId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sessionId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "scope": { "type": "string", "enum": ["SENTENCE", "PARAGRAPH", "SECTION", "CHAPTER", "FULL_RESEARCH"] },
+        "targetRef": { "type": "object" },
+        "passageId": { "type": "string", "maxLength": 160 },
+        "originalText": { "type": "string", "maxLength": 20000 },
+        "proposedText": { "type": "string", "maxLength": 20000 },
+        "issueType": {
+          "type": "string",
+          "enum": [
+            "GRAMMAR", "MORPHOLOGY", "SPELLING", "PUNCTUATION", "SENTENCE_STRUCTURE",
+            "CLARITY", "WORDINESS", "REPETITION", "TRANSITION", "COHESION",
+            "LITERAL_TRANSLATION", "ARTIFICIAL_CONSTRUCTION", "GENERIC_AI_STYLE"
+          ]
+        },
+        "explanation": { "type": "string", "maxLength": 1000 },
+        "severity": { "type": "string", "enum": ["MINOR", "MODERATE", "MAJOR"] },
+        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED", "REJECTED", "EDITED"] },
+        "researcherEditedText": { "type": "string", "maxLength": 20000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "reviewedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "suggestionId", "userId", "projectId", "sessionId", "scope", "targetRef",
+        "passageId", "originalText", "proposedText", "issueType", "explanation",
+        "severity", "status", "createdAt", "updatedAt"
+      ]
+    },
+    "ReviewSession": {
+      "title": "ReviewSession",
+      "description": "Audit log of an Arabic language and style review session (Prompt 8a - Part A). Immutable once completedAt is set.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128 },
+        "projectId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "scope": { "type": "string", "enum": ["SENTENCE", "PARAGRAPH", "SECTION", "CHAPTER", "FULL_RESEARCH"] },
+        "targetRef": { "type": "object" },
+        "language": { "type": "string", "enum": ["AR"] },
+        "suggestionsGenerated": { "type": "integer" },
+        "suggestionsAccepted": { "type": "integer" },
+        "suggestionsRejected": { "type": "integer" },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "completedAt": { "type": "string", "format": "date-time" },
+        "aiInvoked": { "type": "boolean" }
+      },
+      "required": [
+        "sessionId", "userId", "projectId", "scope", "targetRef", "language",
+        "suggestionsGenerated", "suggestionsAccepted", "suggestionsRejected",
+        "startedAt", "aiInvoked"
+      ]
     }
   },
   "firestore": {
@@ -700,6 +760,14 @@
     "/users/{userId}/projects/{projectId}/ai_logs/{logId}": {
       "schema": { "$ref": "#/entities/AiInterventionLog" },
       "description": "Scientific integrity AI intervention log."
+    },
+    "/users/{userId}/projects/{projectId}/review_suggestions/{suggestionId}": {
+      "schema": { "$ref": "#/entities/ReviewSuggestion" },
+      "description": "Non-destructive Arabic language and style review suggestions (Prompt 8a)."
+    },
+    "/users/{userId}/projects/{projectId}/review_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ReviewSession" },
+      "description": "Arabic language and style review session audit records (immutable once completed)."
     }
   }
 }

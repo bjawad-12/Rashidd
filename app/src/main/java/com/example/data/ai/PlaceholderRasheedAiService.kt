@@ -1,6 +1,7 @@
 package com.example.data.ai
 
 import com.example.domain.model.AiAssistanceMode
+import com.example.domain.model.DocumentSection
 import com.example.domain.model.ExtractedGuidePage
 import com.example.domain.model.IslamicAppliedSource
 import com.example.domain.model.IslamicClaim
@@ -9,6 +10,8 @@ import com.example.domain.model.IslamicMissingEvidence
 import com.example.domain.model.IslamicResearchEngine
 import com.example.domain.model.IslamicRetrievedHit
 import com.example.domain.model.IslamicUncertainty
+import com.example.domain.model.LanguageReviewOutput
+import com.example.domain.model.LanguageStyleReviewEngine
 import com.example.domain.model.LegalAppliedSource
 import com.example.domain.model.LegalClaim
 import com.example.domain.model.LegalMissingEvidence
@@ -20,6 +23,7 @@ import com.example.domain.model.MadhhabPositionEntry
 import com.example.domain.model.ResearchProject
 import com.example.domain.model.RetrievalClaim
 import com.example.domain.model.RetrievalQuotation
+import com.example.domain.model.ReviewScope
 import com.example.domain.model.RuleConfidence
 import com.example.domain.model.SourcePassage
 
@@ -306,6 +310,26 @@ class PlaceholderRasheedAiService : RasheedAiService {
             )
         )
     }
+
+    override suspend fun reviewLanguageAndStyle(
+        project: ResearchProject,
+        scope: ReviewScope,
+        sections: List<DocumentSection>,
+        targetSectionId: String?,
+        targetParagraphIndex: Int,
+        targetSentenceIndex: Int,
+        requestedInstruction: String?
+    ): Result<LanguageReviewOutput> = Result.success(
+        LanguageStyleReviewEngine.analyzeOffline(
+            project = project,
+            scope = scope,
+            sections = sections,
+            targetSectionId = targetSectionId,
+            targetParagraphIndex = targetParagraphIndex,
+            targetSentenceIndex = targetSentenceIndex,
+            requestedInstruction = requestedInstruction
+        )
+    )
 
     override suspend fun generateTextEmbedding(
         text: String,
