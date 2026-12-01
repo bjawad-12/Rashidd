@@ -12,6 +12,8 @@ import com.example.domain.model.ComparativeAnalysisSession
 import com.example.domain.model.DegreeLevel
 import com.example.domain.model.DisciplineCategory
 import com.example.domain.model.DiscoveryMethod
+import com.example.domain.model.EngineAffiliation
+import com.example.domain.model.filterByEngine
 import com.example.domain.model.DocumentSection
 import com.example.domain.model.ExportFormat
 import com.example.domain.model.ExportRecord
@@ -910,6 +912,15 @@ open class ResearchRepository(
         )
     }
 
+    open fun observeSources(
+        userId: String,
+        projectId: String,
+        engineAffiliation: EngineAffiliation
+    ): Flow<List<SourceRecord>> =
+        observeSourceRecords(userId, projectId).map { list ->
+            list.filterByEngine(engineAffiliation)
+        }
+
     open fun observeSourcePages(
         userId: String,
         projectId: String,
@@ -1171,7 +1182,8 @@ open class ResearchRepository(
         projectDiscipline: DisciplineCategory? = null,
         embeddingGenerator: (suspend (String) -> List<Double>?)? = null
     ): Result<Int> {
-        if (source.discoveryMethodEnum() != DiscoveryMethod.UPLOADED_FILE) {
+        val discovery = source.discoveryMethodEnum()
+        if (discovery != DiscoveryMethod.UPLOADED_FILE && discovery != DiscoveryMethod.EXTERNAL_URL) {
             return Result.success(0)
         }
         val sourceId = source.resolvedSourceId()
@@ -1444,7 +1456,9 @@ open class ResearchRepository(
             "originalFileName" to record.originalFileName?.trim()?.takeIf { it.isNotEmpty() }?.take(260),
             "mimeType" to record.mimeType?.trim()?.takeIf { it.isNotEmpty() }?.take(150),
             "fileHash" to record.fileHash?.trim()?.takeIf { it.isNotEmpty() }?.take(128),
-            "sourceUrl" to record.sourceUrl?.trim()?.takeIf { it.isNotEmpty() }?.take(500),
+            "sourceUrl" to record.sourceUrl?.trim()?.takeIf { it.isNotEmpty() }?.take(2000),
+            "extractionMethod" to record.extractionMethod?.trim()?.takeIf { it.isNotEmpty() }?.take(120),
+            "engineAffiliation" to record.engineAffiliationEnum().name,
             "manualExcerpt" to record.manualExcerpt?.trim()?.takeIf { it.isNotEmpty() }?.take(8000),
             "manualExcerptPage" to record.manualExcerptPage?.coerceIn(1L, 20000L),
             "extractionStatus" to record.extractionStatusEnum().wireValue,

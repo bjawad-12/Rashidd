@@ -317,8 +317,9 @@ object ResearchPassageEngine {
         projectDiscipline: DisciplineCategory? = null,
         maxChunkChars: Int = 700
     ): List<SourcePassage> {
-        // Prompt 4 rule: Extract passages from Path A (UPLOADED_FILE) only.
-        if (source.discoveryMethodEnum() != DiscoveryMethod.UPLOADED_FILE) {
+        // Extract passages from uploaded files (Path A) and imported external URL sources only (never MANUAL_ENTRY).
+        val discovery = source.discoveryMethodEnum()
+        if (discovery != DiscoveryMethod.UPLOADED_FILE && discovery != DiscoveryMethod.EXTERNAL_URL) {
             return emptyList()
         }
         val sid = source.resolvedSourceId()

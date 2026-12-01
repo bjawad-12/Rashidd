@@ -41,7 +41,12 @@ import com.example.domain.model.DegreeLevel
 import com.example.domain.model.DiscoveryMethod
 import com.example.domain.model.DocumentSection
 import com.example.domain.model.DuplicateCheckResult
+import com.example.domain.model.EngineAffiliation
+import com.example.domain.model.ExternalConnectorPolicy
+import com.example.domain.model.ExternalSearchTab
+import com.example.domain.model.ExternalSourceCandidate
 import com.example.domain.model.ExtractedGuidePage
+import com.example.domain.model.filterByEngine
 import com.example.domain.model.ExtractedGuideRule
 import com.example.domain.model.ExtractedRuleCategory
 import com.example.domain.model.ExtractedSourcePage
@@ -78,6 +83,7 @@ import com.example.domain.model.PreviousStudiesEngine
 import com.example.domain.model.PreviousStudyComparisonTable
 import com.example.domain.model.PreviousStudyRecord
 import com.example.domain.model.ProjectStatus
+import com.example.domain.model.ResearchLanguage
 import com.example.domain.model.ResearchPassageEngine
 import com.example.domain.model.ResearchProject
 import com.example.domain.model.ResearchSource
@@ -201,6 +207,16 @@ class WorkspaceViewModel(
     val sourceRecordsState: StateFlow<UiState<List<SourceRecord>>> =
         repository.observeSourceRecords(currentUserId, projectId)
             .asUiStateFlow(viewModelScope, TAG, "تعذر تحميل مكتبة المصادر والمراجع.")
+
+    val islamicEngineExternalSources: StateFlow<List<SourceRecord>> =
+        repository.observeSources(currentUserId, projectId, EngineAffiliation.ENGINE_ISLAMIC)
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val legalEngineExternalSources: StateFlow<List<SourceRecord>> =
+        repository.observeSources(currentUserId, projectId, EngineAffiliation.ENGINE_LEGAL)
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val sourcesState: StateFlow<UiState<List<ResearchSource>>> =
         combine(legacySourcesState, sourceRecordsState) { legacyState, recordsState ->
@@ -383,7 +399,8 @@ class WorkspaceViewModel(
                     is UiState.Error -> flowOf(UiState.Error(recordsUi.message))
                     is UiState.Success -> {
                         val pathASources = recordsUi.data.filter {
-                            it.discoveryMethodEnum() == DiscoveryMethod.UPLOADED_FILE &&
+                            val method = it.discoveryMethodEnum()
+                            (method == DiscoveryMethod.UPLOADED_FILE || method == DiscoveryMethod.EXTERNAL_URL) &&
                                 it.resolvedSourceId().isNotBlank()
                         }
                         if (pathASources.isEmpty()) {
@@ -506,6 +523,40 @@ class WorkspaceViewModel(
 
     private val _isSearchingIslamic = MutableStateFlow(false)
     val isSearchingIslamic: StateFlow<Boolean> = _isSearchingIslamic.asStateFlow()
+
+    // --- Prompt 12: External Source Connectors (Domain-Restricted Search & URL Context Import) ---
+
+    private val _selectedExternalTab = MutableStateFlow(ExternalSearchTab.ISLAMIC)
+    val selectedExternalTab: StateFlow<ExternalSearchTab> = _selectedExternalTab.asStateFlow()
+
+    private val _islamicExternalQuery = MutableStateFlow("")
+    val islamicExternalQuery: StateFlow<String> = _islamicExternalQuery.asStateFlow()
+
+    private val _legalExternalQuery = MutableStateFlow("")
+    val legalExternalQuery: StateFlow<String> = _legalExternalQuery.asStateFlow()
+
+    private val _islamicExternalCandidates = MutableStateFlow<List<ExternalSourceCandidate>>(emptyList())
+    val islamicExternalCandidates: StateFlow<List<ExternalSourceCandidate>> =
+        _islamicExternalCandidates.asStateFlow()
+
+    private val _legalExternalCandidates = MutableStateFlow<List<ExternalSourceCandidate>>(emptyList())
+    val legalExternalCandidates: StateFlow<List<ExternalSourceCandidate>> =
+        _legalExternalCandidates.asStateFlow()
+
+    private val _isSearchingExternalTab = MutableStateFlow<ExternalSearchTab?>(null)
+    val isSearchingExternalTab: StateFlow<ExternalSearchTab?> = _isSearchingExternalTab.asStateFlow()
+
+    private val _importingExternalCandidateId = MutableStateFlow<String?>(null)
+    val importingExternalCandidateId: StateFlow<String?> = _importingExternalCandidateId.asStateFlow()
+
+    private val _externalSearchError = MutableStateFlow<String?>(null)
+    val externalSearchError: StateFlow<String?> = _externalSearchError.asStateFlow()
+
+    private val _externalImportError = MutableStateFlow<String?>(null)
+    val externalImportError: StateFlow<String?> = _externalImportError.asStateFlow()
+
+    private val _importedCandidateUrls = MutableStateFlow<Set<String>>(emptySet())
+    val importedCandidateUrls: StateFlow<Set<String>> = _importedCandidateUrls.asStateFlow()
 
     // --- Prompt 7 Part A: Previous Studies & Gated Research Gap Analysis (الباب 13) ---
 
@@ -2219,8 +2270,9 @@ class WorkspaceViewModel(
     // --- Prompt 4: Indexing, Search Backends, Filtering & Evidence-Grounded RAG ---
 
     fun reindexSource(source: SourceRecord, project: ResearchProject? = null) {
-        if (source.discoveryMethodEnum() != DiscoveryMethod.UPLOADED_FILE) {
-            _error.value = "تُفهرَس المصادر المرفوعة محلياً فقط (المسار أ)."
+        val method = source.discoveryMethodEnum()
+        if (method != DiscoveryMethod.UPLOADED_FILE && method != DiscoveryMethod.EXTERNAL_URL) {
+            _error.value = "تُفهرَس المصادر المرفوعة محلياً أو المستوردة خارجياً فقط."
             return
         }
         val sid = source.resolvedSourceId()
@@ -4786,6 +4838,218 @@ class WorkspaceViewModel(
         return sections.map { sec ->
             val draft = drafts[sec.id]
             if (draft != null) sec.copy(content = draft) else sec
+        }
+    }
+
+    // --- Prompt 12: External Source Connectors (Domain-Restricted Search & URL Context Import) ---
+
+    fun selectExternalTab(tab: ExternalSearchTab) {
+        _selectedExternalTab.value = tab
+        _externalSearchError.value = null
+        _externalImportError.value = null
+    }
+
+    fun updateExternalSearchQuery(tab: ExternalSearchTab, query: String) {
+        when (tab) {
+            ExternalSearchTab.ISLAMIC -> _islamicExternalQuery.value = query
+            ExternalSearchTab.LEGAL -> _legalExternalQuery.value = query
+        }
+        _externalSearchError.value = null
+    }
+
+    fun clearExternalErrors() {
+        _externalSearchError.value = null
+        _externalImportError.value = null
+    }
+
+    fun searchExternalSources(
+        tab: ExternalSearchTab,
+        queryOverride: String? = null
+    ) {
+        val rawQuery = (queryOverride ?: when (tab) {
+            ExternalSearchTab.ISLAMIC -> _islamicExternalQuery.value
+            ExternalSearchTab.LEGAL -> _legalExternalQuery.value
+        }).trim()
+
+        if (queryOverride != null) {
+            when (tab) {
+                ExternalSearchTab.ISLAMIC -> _islamicExternalQuery.value = queryOverride
+                ExternalSearchTab.LEGAL -> _legalExternalQuery.value = queryOverride
+            }
+        }
+
+        _externalSearchError.value = null
+        _externalImportError.value = null
+
+        if (rawQuery.isEmpty()) {
+            _externalSearchError.value = "يرجى إدخال عبارة البحث العلمي أولاً."
+            _error.value = "يرجى إدخال عبارة البحث العلمي أولاً."
+            return
+        }
+
+        viewModelScope.launch {
+            _isSearchingExternalTab.value = tab
+            aiService.searchExternalSources(rawQuery, tab)
+                .onSuccess { candidates ->
+                    // Strict domain & engine isolation — never auto-import candidates into library.
+                    val isolated = candidates.filter {
+                        it.engineAffiliation == tab.engineAffiliation &&
+                            ExternalConnectorPolicy.isUrlAllowedForEngine(it.directUrl, tab.engineAffiliation)
+                    }
+                    when (tab) {
+                        ExternalSearchTab.ISLAMIC -> _islamicExternalCandidates.value = isolated
+                        ExternalSearchTab.LEGAL -> _legalExternalCandidates.value = isolated
+                    }
+                    if (isolated.isEmpty()) {
+                        _message.value = "لم يتم العثور على نتائج ضمن النطاقات المسموحة (${tab.allowedDomains.joinToString("، ")})."
+                    } else {
+                        _message.value = "تم عرض ${isolated.size} نتيجة مرشحة للمراجعة (دون إضافة تلقائية للمكتبة)."
+                    }
+                }
+                .onFailure { err ->
+                    val msg = (err as? RasheedAiException)?.userMessage
+                        ?: err.localizedMessage
+                        ?: "تعذر إجراء البحث في المصادر الخارجية."
+                    _externalSearchError.value = msg
+                    _error.value = msg
+                }
+            _isSearchingExternalTab.value = null
+        }
+    }
+
+    fun importExternalCandidate(
+        candidate: ExternalSourceCandidate,
+        tab: ExternalSearchTab
+    ) {
+        val targetEngine = tab.engineAffiliation
+        if (!ExternalConnectorPolicy.isUrlAllowedForEngine(candidate.directUrl, targetEngine)) {
+            _externalImportError.value = ExternalConnectorPolicy.URL_READ_ERROR_AR
+            _error.value = ExternalConnectorPolicy.URL_READ_ERROR_AR
+            return
+        }
+
+        _externalImportError.value = null
+        viewModelScope.launch {
+            _importingExternalCandidateId.value = candidate.candidateId
+            _isBusy.value = true
+            try {
+                val extractionResult = aiService.extractTextFromUrl(
+                    directUrl = candidate.directUrl,
+                    engine = targetEngine
+                )
+                extractionResult.fold(
+                    onSuccess = { extracted ->
+                        val cleanText = extracted.extractedText.trim()
+                        if (cleanText.isEmpty()) {
+                            _externalImportError.value = ExternalConnectorPolicy.URL_READ_ERROR_AR
+                            _error.value = ExternalConnectorPolicy.URL_READ_ERROR_AR
+                            return@fold
+                        }
+                        val sourceId = "ext_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+                        val resolvedTitle = extracted.title.trim()
+                            .ifBlank { candidate.title.trim() }
+                            .ifBlank { candidate.directUrl }
+                            .take(300)
+                        val resolvedAuthor = extracted.author?.trim()?.takeIf { it.isNotBlank() }
+                            ?: ExternalConnectorPolicy.defaultAuthorForDomain(candidate.domain, targetEngine)
+                        val category = ExternalConnectorPolicy.inferSourceCategoryForExternalUrl(
+                            url = candidate.directUrl,
+                            title = resolvedTitle,
+                            engine = targetEngine
+                        )
+                        val notes = listOfNotNull(
+                            candidate.citation.trim().takeIf { it.isNotBlank() }?.let { "الإحالة الأولية: $it" },
+                            extracted.citation?.trim()?.takeIf { it.isNotBlank() && it != candidate.citation }?.let { "التوثيق المستخرج: $it" }
+                        ).joinToString("\n").ifBlank { null }
+
+                        val record = SourceRecord(
+                            id = sourceId,
+                            sourceId = sourceId,
+                            userId = currentUserId,
+                            projectId = projectId,
+                            discoveryMethod = DiscoveryMethod.EXTERNAL_URL.name,
+                            sourceRole = SourceRole.PRIMARY_SOURCE.name,
+                            author = resolvedAuthor.take(200),
+                            title = resolvedTitle,
+                            pageCount = 1L,
+                            sourceType = category.name,
+                            language = if (tab == ExternalSearchTab.LEGAL) {
+                                ResearchLanguage.ARABIC_FRENCH.labelAr
+                            } else {
+                                ResearchLanguage.ARABIC.labelAr
+                            },
+                            subject = candidate.domain,
+                            verificationStatus = SourceVerificationStatus.PARTIALLY_VERIFIED.wireValue,
+                            sourceUrl = candidate.directUrl,
+                            extractionMethod = extracted.extractionMethod.ifBlank {
+                                ExternalConnectorPolicy.GEMINI_URL_CONTEXT_METHOD
+                            },
+                            engineAffiliation = targetEngine.name,
+                            manualExcerpt = cleanText.take(8000),
+                            manualExcerptPage = 1L,
+                            extractionStatus = SourceExtractionStatus.EXTRACTED.wireValue,
+                            extractionMessage = "تم استيراد النص عبر Gemini URL Context من ${candidate.domain}",
+                            hasOcrPages = false,
+                            collections = listOf(tab.titleAr),
+                            tags = listOf(candidate.domain, targetEngine.name),
+                            readingNotes = notes
+                        )
+
+                        repository.saveSourceRecord(currentUserId, projectId, record)
+                            .onSuccess { savedId ->
+                                val pages = listOf(
+                                    ExtractedSourcePage(
+                                        pageNumber = 1,
+                                        text = cleanText,
+                                        isOcr = false
+                                    )
+                                )
+                                repository.saveSourcePages(
+                                    userId = currentUserId,
+                                    projectId = projectId,
+                                    sourceId = savedId,
+                                    pages = pages,
+                                    extractionMethod = ExternalConnectorPolicy.GEMINI_URL_CONTEXT_METHOD
+                                ).onSuccess {
+                                    val domainPages = listOf(
+                                        SourcePage(
+                                            id = "1",
+                                            userId = currentUserId,
+                                            projectId = projectId,
+                                            sourceId = savedId,
+                                            pageNumber = 1L,
+                                            text = cleanText,
+                                            isOcr = false,
+                                            extractionMethod = ExternalConnectorPolicy.GEMINI_URL_CONTEXT_METHOD
+                                        )
+                                    )
+                                    val discipline = (projectState.value as? UiState.Success)?.data?.disciplineEnum()
+                                    repository.reindexSourcePassages(
+                                        userId = currentUserId,
+                                        projectId = projectId,
+                                        source = record.copy(id = savedId, sourceId = savedId),
+                                        pages = domainPages,
+                                        projectDiscipline = discipline
+                                    )
+                                }
+                                _importedCandidateUrls.value = _importedCandidateUrls.value + candidate.directUrl
+                                _message.value = "تم جلب المصدر وإضافته إلى مكتبة ${targetEngine.labelAr}."
+                            }
+                            .onFailure { saveErr ->
+                                val msg = saveErr.localizedMessage ?: "تعذّر حفظ المصدر المستورد في المكتبة."
+                                _externalImportError.value = msg
+                                _error.value = msg
+                            }
+                    },
+                    onFailure = {
+                        _externalImportError.value = ExternalConnectorPolicy.URL_READ_ERROR_AR
+                        _error.value = ExternalConnectorPolicy.URL_READ_ERROR_AR
+                    }
+                )
+            } finally {
+                _importingExternalCandidateId.value = null
+                _isBusy.value = false
+            }
         }
     }
 

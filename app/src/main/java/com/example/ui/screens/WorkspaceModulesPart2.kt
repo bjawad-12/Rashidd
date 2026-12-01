@@ -71,6 +71,7 @@ import com.example.domain.model.CitationStyle
 import com.example.domain.model.DiscoveryMethod
 import com.example.domain.model.DocumentSection
 import com.example.domain.model.DuplicateCheckResult
+import com.example.domain.model.EngineAffiliation
 import com.example.domain.model.ExtractedSourcePage
 import com.example.domain.model.FootnoteAnchorEngine
 import com.example.domain.model.FootnoteRecord
@@ -1129,7 +1130,9 @@ fun SourcesRepositoryModule(
         }
 
         items(filteredSources, key = { it.resolvedSourceId().ifBlank { it.title } }) { src ->
-            val isUploaded = src.discoveryMethodEnum() == DiscoveryMethod.UPLOADED_FILE
+            val discovery = src.discoveryMethodEnum()
+            val isUploaded = discovery == DiscoveryMethod.UPLOADED_FILE
+            val canViewPages = isUploaded || discovery == DiscoveryMethod.EXTERNAL_URL
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
@@ -1170,6 +1173,19 @@ fun SourcesRepositoryModule(
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
+                        if (src.engineAffiliationEnum() != EngineAffiliation.ENGINE_NEUTRAL) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.tertiaryContainer,
+                                shape = MaterialTheme.shapes.extraSmall
+                            ) {
+                                Text(
+                                    text = src.engineAffiliationEnum().labelAr,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                         Surface(
                             color = MaterialTheme.colorScheme.primaryContainer,
                             shape = MaterialTheme.shapes.extraSmall
@@ -1190,7 +1206,7 @@ fun SourcesRepositoryModule(
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
-                        if (isUploaded) {
+                        if (canViewPages) {
                             Surface(
                                 color = if (src.hasOcrPages) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceVariant,
                                 shape = MaterialTheme.shapes.extraSmall
@@ -1256,7 +1272,7 @@ fun SourcesRepositoryModule(
                     ) {
                         OutlinedButton(
                             onClick = {
-                                if (isUploaded) {
+                                if (canViewPages) {
                                     onOpenSourceViewer(src.resolvedSourceId())
                                 } else {
                                     manualReviewSource = src
@@ -1266,7 +1282,7 @@ fun SourcesRepositoryModule(
                         ) {
                             Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text(if (isUploaded) "عرض الصفحات" else "مراجعة البطاقة")
+                            Text(if (canViewPages) "عرض الصفحات" else "مراجعة البطاقة")
                         }
                         OutlinedButton(
                             onClick = { editingSource = src },

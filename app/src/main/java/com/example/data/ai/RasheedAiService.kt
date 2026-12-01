@@ -12,7 +12,13 @@ import com.example.domain.model.ComparativePoint
 import com.example.domain.model.ComparativeResearchEngine
 import com.example.domain.model.ComparativeTermMapping
 import com.example.domain.model.DisciplineCategory
+import com.example.domain.model.DiscoveryMethod
 import com.example.domain.model.DocumentSection
+import com.example.domain.model.EngineAffiliation
+import com.example.domain.model.ExternalConnectorPolicy
+import com.example.domain.model.ExternalSearchTab
+import com.example.domain.model.ExternalSourceCandidate
+import com.example.domain.model.ExternalUrlExtractionResult
 import com.example.domain.model.ExtractedGuidePage
 import com.example.domain.model.ExtractedGuideRule
 import com.example.domain.model.ExtractedRuleCategory
@@ -67,12 +73,15 @@ import com.example.domain.model.toMethodologyProfile
 import com.google.firebase.Firebase
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.Tool
+import com.google.firebase.ai.type.UrlRetrievalStatus
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.ConnectException
@@ -265,6 +274,16 @@ interface RasheedAiService {
         extractedRules: List<ExtractedGuideRule> = emptyList(),
         legacyGuideRules: List<UniversityGuideRule> = emptyList()
     ): Result<LanguageReviewOutput> = Result.failure(UnsupportedOperationException("Academic review Part B is not configured."))
+
+    suspend fun searchExternalSources(
+        query: String,
+        tab: ExternalSearchTab
+    ): Result<List<ExternalSourceCandidate>> = Result.failure(UnsupportedOperationException("External source search is not configured."))
+
+    suspend fun extractTextFromUrl(
+        directUrl: String,
+        engine: EngineAffiliation = EngineAffiliation.ENGINE_NEUTRAL
+    ): Result<ExternalUrlExtractionResult> = Result.failure(UnsupportedOperationException("External URL extraction is not configured."))
 }
 
 class FirebaseRasheedAiService internal constructor(
@@ -282,6 +301,8 @@ class FirebaseRasheedAiService internal constructor(
     private val comparativeAnalysisInvoker: (suspend (String) -> String?)? = null,
     private val languageReviewInvoker: (suspend (String) -> String?)? = null,
     private val academicReviewInvoker: (suspend (String) -> String?)? = null,
+    private val externalSearchInvoker: (suspend (String) -> String?)? = null,
+    private val urlContextInvoker: (suspend (String) -> String?)? = null,
     private val requestTimeoutMs: Long = REQUEST_TIMEOUT_MS,
     private val retryBackoffMs: List<Long> = RETRY_BACKOFF_MS,
     private val delayFn: suspend (Long) -> Unit = { delay(it) }
@@ -302,6 +323,8 @@ class FirebaseRasheedAiService internal constructor(
         comparativeAnalysisInvoker = null,
         languageReviewInvoker = null,
         academicReviewInvoker = null,
+        externalSearchInvoker = null,
+        urlContextInvoker = null,
         requestTimeoutMs = REQUEST_TIMEOUT_MS,
         retryBackoffMs = RETRY_BACKOFF_MS,
         delayFn = { delay(it) }
@@ -2768,6 +2791,302 @@ class FirebaseRasheedAiService internal constructor(
                 userMessage = "البحث الدلالي بالتضمينات ($modelName) مهيأ معمارياً ولكنه يتطلب تفعيل إعدادات Firebase الحقيقية."
             )
         )
+    }
+
+    private val externalSearchModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = MODEL_NAME,
+            generationConfig = generationConfig {
+                temperature = 0.1f
+            },
+            tools = listOf(Tool.googleSearch()),
+            systemInstruction = content {
+                text(RASHEED_SYSTEM_INSTRUCTION)
+            }
+        )
+    }
+
+    private val urlContextModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = MODEL_NAME,
+            generationConfig = generationConfig {
+                temperature = 0.1f
+            },
+            tools = listOf(Tool.urlContext()),
+            systemInstruction = content {
+                text(RASHEED_SYSTEM_INSTRUCTION)
+            }
+        )
+    }
+
+    override suspend fun searchExternalSources(
+        query: String,
+        tab: ExternalSearchTab
+    ): Result<List<ExternalSourceCandidate>> {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isEmpty()) {
+            return Result.failure(
+                RasheedAiException(
+                    category = AiErrorCategory.OTHER,
+                    userMessage = "يرجى إدخال عبارة البحث العلمي أولاً."
+                )
+            )
+        }
+
+        val restrictedQuery = ExternalConnectorPolicy.buildDomainRestrictedSearchQuery(cleanQuery, tab)
+        val allowedDomainsText = tab.allowedDomains.joinToString(", ")
+        val prompt = """
+            استخدم أداة البحث (Google Search Grounding) للبحث الحصري ضمن النطاقات التالية فقط: $allowedDomainsText.
+            استعلام البحث المقيّد:
+            $restrictedQuery
+
+            التعليمات الإلزامية:
+            1. التزم حصراً بنتائج من النطاقات المسموح بها: $allowedDomainsText. لا تُدرج أي رابط من خارجها.
+            2. أرجع قائمة JSON صالحة فقط بدون أي نص إضافي، بالصيغة التالية:
+            [
+              {
+                "title": "عنوان الصفحة أو الباب أو الفصل",
+                "directUrl": "الرابط المباشر الكامل للصفحة",
+                "snippet": "مقتطف نصي موجز من النتيجة",
+                "citation": "توثيق ببليوغرافي أولي (الموقع / الكتاب / المجلة / رقم الفصل أو الجزء)"
+              }
+            ]
+            3. لا تخترع روابط غير موجودة في نتائج البحث. إذا لم تجد نتائج ضمن النطاقات المسموحة أرجع [].
+        """.trimIndent()
+
+        return executeWithResilience(tag = "External search (${tab.name})") {
+            if (externalSearchInvoker != null) {
+                val raw = externalSearchInvoker.invoke(prompt)
+                    ?: throw IllegalStateException("أعاد محرك البحث الخارجي استجابة فارغة.")
+                parseExternalSearchCandidates(raw, tab)
+            } else {
+                val response = externalSearchModel.generateContent(prompt)
+                val parsed = parseExternalSearchCandidates(response.text.orEmpty(), tab)
+                if (parsed.isNotEmpty()) {
+                    parsed
+                } else {
+                    val chunks = response.candidates.firstOrNull()
+                        ?.groundingMetadata
+                        ?.groundingChunks
+                        .orEmpty()
+                    chunks.mapNotNull { chunk ->
+                        val web = chunk.web ?: return@mapNotNull null
+                        val uri = web.uri?.trim().orEmpty()
+                        if (!ExternalConnectorPolicy.isUrlAllowedForEngine(uri, tab.engineAffiliation)) {
+                            return@mapNotNull null
+                        }
+                        val domain = ExternalConnectorPolicy.extractDomainHost(uri)
+                        ExternalSourceCandidate(
+                            candidateId = "ext_${uri.hashCode().toUInt()}",
+                            title = web.title?.trim().orEmpty().ifBlank { uri },
+                            directUrl = uri,
+                            snippet = "",
+                            citation = domain,
+                            domain = domain,
+                            engineAffiliation = tab.engineAffiliation
+                        )
+                    }.distinctBy { it.directUrl }
+                }
+            }
+        }
+    }
+
+    override suspend fun extractTextFromUrl(
+        directUrl: String,
+        engine: EngineAffiliation
+    ): Result<ExternalUrlExtractionResult> {
+        val cleanUrl = directUrl.trim()
+        if (cleanUrl.isEmpty() ||
+            (engine != EngineAffiliation.ENGINE_NEUTRAL &&
+                !ExternalConnectorPolicy.isUrlAllowedForEngine(cleanUrl, engine))
+        ) {
+            return Result.failure(
+                RasheedAiException(
+                    category = AiErrorCategory.OTHER,
+                    userMessage = ExternalConnectorPolicy.URL_READ_ERROR_AR
+                )
+            )
+        }
+
+        val prompt = """
+            اقرأ المحتوى الكامل للصفحة المحددة بالرابط التالي باستخدام أداة URL Context:
+            $cleanUrl
+
+            التعليمات الإلزامية:
+            1. اقرأ النص الموجود فعلياً في الرابط دون زيادة أو تلفيق.
+            2. أرجع كائن JSON صالحاً فقط بالصيغة التالية:
+            {
+              "readable": true,
+              "title": "عنوان الصفحة أو الفصل",
+              "author": "المؤلف أو الجهة الرسمية إن وجد",
+              "citation": "بيانات الإحالة الظاهرة في الصفحة",
+              "extractedText": "النص الكامل المستخرج من الصفحة كما ورد"
+            }
+            3. إذا تعذر فتح الصفحة أو قراءتها أو كانت فارغة/محجوبة، أرجع:
+            {"readable": false, "extractedText": ""}
+        """.trimIndent()
+
+        val result = executeWithResilience(tag = "External URL context ($engine)") {
+            if (urlContextInvoker != null) {
+                val raw = urlContextInvoker.invoke(cleanUrl)
+                    ?: throw IllegalStateException(ExternalConnectorPolicy.URL_READ_ERROR_AR)
+                parseUrlExtractionResult(cleanUrl, raw)
+            } else {
+                val response = urlContextModel.generateContent(prompt)
+                val urlMeta = response.candidates.firstOrNull()
+                    ?.urlContextMetadata
+                    ?.urlMetadata
+                    .orEmpty()
+                val failedRetrieval = urlMeta.isNotEmpty() && urlMeta.none { meta ->
+                    meta.urlRetrievalStatus == UrlRetrievalStatus.SUCCESS
+                }
+                if (failedRetrieval) {
+                    throw IllegalStateException(ExternalConnectorPolicy.URL_READ_ERROR_AR)
+                }
+                parseUrlExtractionResult(cleanUrl, response.text.orEmpty())
+            }
+        }
+
+        return result.fold(
+            onSuccess = { extracted ->
+                if (extracted.extractedText.isBlank()) {
+                    Result.failure(
+                        RasheedAiException(
+                            category = AiErrorCategory.OTHER,
+                            userMessage = ExternalConnectorPolicy.URL_READ_ERROR_AR
+                        )
+                    )
+                } else {
+                    Result.success(extracted)
+                }
+            },
+            onFailure = { err ->
+                Result.failure(
+                    RasheedAiException(
+                        category = AiErrorCategory.OTHER,
+                        userMessage = ExternalConnectorPolicy.URL_READ_ERROR_AR,
+                        cause = err
+                    )
+                )
+            }
+        )
+    }
+
+    private fun parseExternalSearchCandidates(
+        rawText: String,
+        tab: ExternalSearchTab
+    ): List<ExternalSourceCandidate> {
+        val cleaned = stripMarkdownJsonFence(rawText)
+        if (cleaned.isBlank()) return emptyList()
+        val array: JSONArray = when {
+            cleaned.startsWith("[") -> runCatching { JSONArray(cleaned) }.getOrNull() ?: return emptyList()
+            cleaned.startsWith("{") -> {
+                val obj = runCatching { JSONObject(cleaned) }.getOrNull() ?: return emptyList()
+                obj.optJSONArray("candidates")
+                    ?: obj.optJSONArray("results")
+                    ?: return emptyList()
+            }
+            else -> {
+                val startIdx = cleaned.indexOf('[')
+                val endIdx = cleaned.lastIndexOf(']')
+                if (startIdx >= 0 && endIdx > startIdx) {
+                    runCatching { JSONArray(cleaned.substring(startIdx, endIdx + 1)) }.getOrNull()
+                        ?: return emptyList()
+                } else {
+                    return emptyList()
+                }
+            }
+        }
+
+        val seenUrls = linkedSetOf<String>()
+        return buildList {
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                val directUrl = obj.optString("directUrl")
+                    .ifBlank { obj.optString("url") }
+                    .trim()
+                if (directUrl.isBlank()) continue
+                if (!ExternalConnectorPolicy.isUrlAllowedForEngine(directUrl, tab.engineAffiliation)) {
+                    continue
+                }
+                if (!seenUrls.add(directUrl)) continue
+                val domain = ExternalConnectorPolicy.extractDomainHost(directUrl)
+                val title = obj.optString("title").trim().ifBlank { directUrl }
+                val snippet = obj.optString("snippet").trim()
+                val citation = obj.optString("citation").trim().ifBlank { domain }
+                add(
+                    ExternalSourceCandidate(
+                        candidateId = "cand_${directUrl.hashCode().toUInt()}_$i",
+                        title = title,
+                        directUrl = directUrl,
+                        snippet = snippet,
+                        citation = citation,
+                        domain = domain,
+                        engineAffiliation = tab.engineAffiliation
+                    )
+                )
+            }
+        }
+    }
+
+    private fun parseUrlExtractionResult(
+        directUrl: String,
+        rawText: String
+    ): ExternalUrlExtractionResult {
+        val cleaned = stripMarkdownJsonFence(rawText)
+        if (cleaned.isBlank() ||
+            cleaned.equals("UNREADABLE", ignoreCase = true) ||
+            cleaned.equals("ERROR", ignoreCase = true) ||
+            cleaned.contains(ExternalConnectorPolicy.URL_READ_ERROR_AR)
+        ) {
+            throw IllegalStateException(ExternalConnectorPolicy.URL_READ_ERROR_AR)
+        }
+
+        val json = if (cleaned.startsWith("{")) {
+            runCatching { JSONObject(cleaned) }.getOrNull()
+        } else {
+            val start = cleaned.indexOf('{')
+            val end = cleaned.lastIndexOf('}')
+            if (start >= 0 && end > start) {
+                runCatching { JSONObject(cleaned.substring(start, end + 1)) }.getOrNull()
+            } else {
+                null
+            }
+        }
+
+        if (json != null) {
+            val readable = json.optBoolean("readable", true)
+            val text = json.optString("extractedText")
+                .ifBlank { json.optString("text") }
+                .trim()
+            if (!readable || text.isBlank()) {
+                throw IllegalStateException(ExternalConnectorPolicy.URL_READ_ERROR_AR)
+            }
+            return ExternalUrlExtractionResult(
+                directUrl = directUrl,
+                title = json.optString("title").trim(),
+                extractedText = text,
+                author = json.optString("author").trim().ifBlank { null },
+                citation = json.optString("citation").trim().ifBlank { null },
+                extractionMethod = ExternalConnectorPolicy.GEMINI_URL_CONTEXT_METHOD
+            )
+        }
+
+        return ExternalUrlExtractionResult(
+            directUrl = directUrl,
+            title = "",
+            extractedText = cleaned,
+            extractionMethod = ExternalConnectorPolicy.GEMINI_URL_CONTEXT_METHOD
+        )
+    }
+
+    private fun stripMarkdownJsonFence(raw: String): String {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("```")) return trimmed
+        val firstNewLine = trimmed.indexOf('\n')
+        val withoutOpen = if (firstNewLine >= 0) trimmed.substring(firstNewLine + 1) else trimmed.removePrefix("```")
+        val lastFence = withoutOpen.lastIndexOf("```")
+        return (if (lastFence >= 0) withoutOpen.substring(0, lastFence) else withoutOpen).trim()
     }
 
     private fun chunkGuidePages(

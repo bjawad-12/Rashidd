@@ -276,7 +276,7 @@ service cloud.firestore {
       return data.userId == userId &&
              data.projectId == projectId &&
              data.sourceId == sourceId &&
-             data.discoveryMethod in ['UPLOADED_FILE', 'MANUAL_ENTRY'] &&
+             data.discoveryMethod in ['UPLOADED_FILE', 'MANUAL_ENTRY', 'EXTERNAL_URL'] &&
              data.sourceRole in ['GENERAL_REFERENCE', 'PREVIOUS_STUDY', 'THEORETICAL_FRAMEWORK', 'PRIMARY_SOURCE'] &&
              data.author is string && data.author.size() <= 200 &&
              data.title is string && data.title.size() >= 1 && data.title.size() <= 300 &&
@@ -297,7 +297,13 @@ service cloud.firestore {
              optStr(data, 'originalFileName') &&
              optStr(data, 'mimeType') &&
              optStr(data, 'fileHash') &&
-             optStr(data, 'sourceUrl') &&
+             validOptString(data, 'sourceUrl', 2000) &&
+             validOptString(data, 'extractionMethod', 120) &&
+             (!('engineAffiliation' in data) || data.engineAffiliation in ['ENGINE_ISLAMIC', 'ENGINE_LEGAL', 'ENGINE_NEUTRAL']) &&
+             (data.discoveryMethod != 'EXTERNAL_URL' || (
+               ('sourceUrl' in data) && data.sourceUrl is string && data.sourceUrl.size() >= 10 &&
+               ('engineAffiliation' in data) && data.engineAffiliation in ['ENGINE_ISLAMIC', 'ENGINE_LEGAL']
+             )) &&
              validOptString(data, 'manualExcerpt', 8000) &&
              (!('manualExcerptPage' in data) || (data.manualExcerptPage is int && data.manualExcerptPage >= 1 && data.manualExcerptPage <= 20000)) &&
              data.extractionStatus in [
@@ -366,6 +372,9 @@ service cloud.firestore {
                data.sourceType in ['FIQH_USUL', 'ISLAMIC_HERITAGE', 'HADITH_TAFSIR'] &&
                data.numberingSystem in ['PAGE', 'SECTION', 'CHAPTER', 'HADITH_NUMBER', 'VERSE', 'OTHER', 'UNKNOWN']
              )) &&
+             validOptString(data, 'sourceUrl', 2000) &&
+             validOptString(data, 'extractionMethod', 120) &&
+             (!('engineAffiliation' in data) || data.engineAffiliation in ['ENGINE_ISLAMIC', 'ENGINE_LEGAL', 'ENGINE_NEUTRAL']) &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
@@ -1120,7 +1129,8 @@ service cloud.firestore {
                                  'author', 'title', 'publisher', 'publicationPlace', 'publicationYear',
                                  'edition', 'volume', 'pageCount', 'sourceType', 'language', 'subject',
                                  'verificationStatus', 'originalFilePath', 'originalFileName',
-                                 'mimeType', 'fileHash', 'sourceUrl', 'manualExcerpt',
+                                 'mimeType', 'fileHash', 'sourceUrl', 'extractionMethod',
+                                 'engineAffiliation', 'manualExcerpt',
                                  'manualExcerptPage', 'extractionStatus', 'extractionMessage',
                                  'hasOcrPages', 'collections', 'tags', 'readingNotes',
                                  'fieldOrigins', 'legalSourceClass',
@@ -1161,12 +1171,17 @@ service cloud.firestore {
                                ('discoveryMethod' in existing()) &&
                                incoming().sourceId == existing().sourceId &&
                                incoming().discoveryMethod == existing().discoveryMethod &&
+                               (
+                                 existing().discoveryMethod != 'EXTERNAL_URL' ||
+                                 incoming().get('engineAffiliation', 'ENGINE_NEUTRAL') == existing().get('engineAffiliation', 'ENGINE_NEUTRAL')
+                               ) &&
                                isValidLegalTemporalUpdate(incoming(), existing()) &&
                                incoming().diff(existing()).affectedKeys().hasOnly([
                                  'sourceRole', 'author', 'title', 'publisher', 'publicationPlace',
                                  'publicationYear', 'edition', 'volume', 'pageCount', 'sourceType',
                                  'language', 'subject', 'verificationStatus', 'originalFilePath',
                                  'originalFileName', 'mimeType', 'fileHash', 'sourceUrl',
+                                 'extractionMethod', 'engineAffiliation',
                                  'manualExcerpt', 'manualExcerptPage', 'extractionStatus',
                                  'extractionMessage', 'hasOcrPages', 'collections', 'tags',
                                  'readingNotes', 'fieldOrigins', 'legalSourceClass',

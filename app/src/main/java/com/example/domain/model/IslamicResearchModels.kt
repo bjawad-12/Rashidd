@@ -290,7 +290,8 @@ object IslamicResearchEngine {
     )
 
     fun isIslamicSource(source: SourceRecord): Boolean =
-        source.categoryEnum() in ISLAMIC_SOURCE_CATEGORIES
+        source.supportsIslamicClassification() &&
+            source.categoryEnum() in ISLAMIC_SOURCE_CATEGORIES
 
     fun assessHeritageCitation(source: SourceRecord): HeritageCitationAssessment {
         val missing = buildList {

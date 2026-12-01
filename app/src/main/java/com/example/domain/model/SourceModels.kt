@@ -8,11 +8,23 @@ import java.text.Normalizer
 
 enum class DiscoveryMethod(val labelAr: String) {
     UPLOADED_FILE("ملف مرفوع"),
-    MANUAL_ENTRY("إدخال يدوي");
+    MANUAL_ENTRY("إدخال يدوي"),
+    EXTERNAL_URL("مصدر إلكتروني خارجي");
 
     companion object {
         fun fromRaw(raw: String?): DiscoveryMethod =
             entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: MANUAL_ENTRY
+    }
+}
+
+enum class EngineAffiliation(val labelAr: String) {
+    ENGINE_ISLAMIC("المحرك الشرعي"),
+    ENGINE_LEGAL("المحرك القانوني"),
+    ENGINE_NEUTRAL("محايد / عام");
+
+    companion object {
+        fun fromRaw(raw: String?): EngineAffiliation =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: ENGINE_NEUTRAL
     }
 }
 
@@ -171,6 +183,8 @@ data class SourceRecord(
     val mimeType: String? = null,
     val fileHash: String? = null,
     val sourceUrl: String? = null,
+    val extractionMethod: String? = null,
+    val engineAffiliation: String = EngineAffiliation.ENGINE_NEUTRAL.name,
     val manualExcerpt: String? = null,
     val manualExcerptPage: Long? = null,
     val extractionStatus: String = SourceExtractionStatus.NOT_APPLICABLE.wireValue,
@@ -207,27 +221,46 @@ data class SourceRecord(
 ) {
     fun resolvedSourceId(): String = sourceId.ifBlank { id }
     fun discoveryMethodEnum(): DiscoveryMethod = DiscoveryMethod.fromRaw(discoveryMethod)
+    fun engineAffiliationEnum(): EngineAffiliation = EngineAffiliation.fromRaw(engineAffiliation)
     fun sourceRoleEnum(): SourceRole = SourceRole.fromRaw(sourceRole)
     fun categoryEnum(): SourceCategory = SourceCategory.fromRaw(sourceType)
     fun verificationEnum(): SourceVerificationStatus = SourceVerificationStatus.fromRaw(verificationStatus)
     fun extractionStatusEnum(): SourceExtractionStatus = SourceExtractionStatus.fromRaw(extractionStatus)
     fun legalSourceClassEnum(): LegalSourceClass? = LegalSourceClass.fromRaw(legalSourceClass)
     fun temporalStatusEnum(): LegalTemporalStatus = LegalTemporalStatus.fromRaw(temporalStatus)
-    fun supportsLegalClassification(): Boolean = categoryEnum() in setOf(
-        SourceCategory.LEGISLATION,
-        SourceCategory.JUDICIAL_DECISION,
-        SourceCategory.LEGAL_BOOK,
-        SourceCategory.ARTICLE
-    )
+    fun supportsLegalClassification(): Boolean {
+        val affiliation = engineAffiliationEnum()
+        if (affiliation == EngineAffiliation.ENGINE_ISLAMIC) return false
+        if (discoveryMethodEnum() == DiscoveryMethod.EXTERNAL_URL &&
+            affiliation != EngineAffiliation.ENGINE_LEGAL
+        ) {
+            return false
+        }
+        return categoryEnum() in setOf(
+            SourceCategory.LEGISLATION,
+            SourceCategory.JUDICIAL_DECISION,
+            SourceCategory.LEGAL_BOOK,
+            SourceCategory.ARTICLE
+        )
+    }
     fun madhhabEnum(): IslamicMadhhab? = IslamicMadhhab.fromRaw(madhhab)
     fun authorSchoolEnum(): IslamicMadhhab? = IslamicMadhhab.fromRaw(authorSchool)
     fun workGenreEnum(): IslamicWorkGenre? = IslamicWorkGenre.fromRaw(workGenre)
     fun numberingSystemEnum(): HeritageNumberingSystem = HeritageNumberingSystem.fromRaw(numberingSystem)
-    fun supportsIslamicClassification(): Boolean = categoryEnum() in setOf(
-        SourceCategory.FIQH_USUL,
-        SourceCategory.ISLAMIC_HERITAGE,
-        SourceCategory.HADITH_TAFSIR
-    )
+    fun supportsIslamicClassification(): Boolean {
+        val affiliation = engineAffiliationEnum()
+        if (affiliation == EngineAffiliation.ENGINE_LEGAL) return false
+        if (discoveryMethodEnum() == DiscoveryMethod.EXTERNAL_URL &&
+            affiliation != EngineAffiliation.ENGINE_ISLAMIC
+        ) {
+            return false
+        }
+        return categoryEnum() in setOf(
+            SourceCategory.FIQH_USUL,
+            SourceCategory.ISLAMIC_HERITAGE,
+            SourceCategory.HADITH_TAFSIR
+        )
+    }
 
     fun originOf(fieldKey: String): FieldOrigin? = FieldOrigin.fromRaw(fieldOrigins[fieldKey])
 
@@ -392,3 +425,7 @@ object SourceDuplicateDetector {
         return PUNCT_AND_SPACE_REGEX.replace(sb.toString(), " ").trim()
     }
 }
+
+fun List<SourceRecord>.filterByEngine(engine: EngineAffiliation): List<SourceRecord> =
+    filter { it.engineAffiliationEnum() == engine }
+

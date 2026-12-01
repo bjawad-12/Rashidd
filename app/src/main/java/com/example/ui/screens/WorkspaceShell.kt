@@ -31,9 +31,11 @@ import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Output
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Spellcheck
 import androidx.compose.material.icons.filled.VerifiedUser
+import com.example.domain.model.ExternalSearchTab
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -81,6 +83,7 @@ enum class WorkspaceModule(val labelAr: String, val icon: ImageVector) {
     EDITOR("محرر المتن", Icons.Default.Description),
     FOOTNOTES("الهوامش والمراجع", Icons.Default.FormatQuote),
     SOURCES("المصادر", Icons.Default.Book),
+    EXTERNAL_SOURCES("المصادر الخارجية", Icons.Default.Public),
     RETRIEVAL("البحث العلمي", Icons.AutoMirrored.Filled.ManageSearch),
     TUNISIAN_LAW("القانون التونسي", Icons.Default.Gavel),
     ISLAMIC_RESEARCH("العلوم الإسلامية", Icons.AutoMirrored.Filled.MenuBook),
@@ -188,6 +191,18 @@ fun WorkspaceShell(
     val activeExportFormattingConfig by viewModel.activeExportFormattingConfig.collectAsStateWithLifecycle()
     val latestExportResult by viewModel.latestExportResult.collectAsStateWithLifecycle()
     val isExporting by viewModel.isExporting.collectAsStateWithLifecycle()
+    val selectedExternalTab by viewModel.selectedExternalTab.collectAsStateWithLifecycle()
+    val islamicExternalQuery by viewModel.islamicExternalQuery.collectAsStateWithLifecycle()
+    val legalExternalQuery by viewModel.legalExternalQuery.collectAsStateWithLifecycle()
+    val islamicExternalCandidates by viewModel.islamicExternalCandidates.collectAsStateWithLifecycle()
+    val legalExternalCandidates by viewModel.legalExternalCandidates.collectAsStateWithLifecycle()
+    val islamicEngineExternalSources by viewModel.islamicEngineExternalSources.collectAsStateWithLifecycle()
+    val legalEngineExternalSources by viewModel.legalEngineExternalSources.collectAsStateWithLifecycle()
+    val importedCandidateUrls by viewModel.importedCandidateUrls.collectAsStateWithLifecycle()
+    val isSearchingExternalTab by viewModel.isSearchingExternalTab.collectAsStateWithLifecycle()
+    val importingExternalCandidateId by viewModel.importingExternalCandidateId.collectAsStateWithLifecycle()
+    val externalSearchError by viewModel.externalSearchError.collectAsStateWithLifecycle()
+    val externalImportError by viewModel.externalImportError.collectAsStateWithLifecycle()
 
     LaunchedEffect(message, error) {
         val text = error ?: message
@@ -574,6 +589,33 @@ fun WorkspaceShell(
                                                 onOpenSourceViewer = viewModel::openSourceViewer
                                             )
                                         }
+
+                                        WorkspaceModule.EXTERNAL_SOURCES -> ExternalSourcesModule(
+                                            project = loadedProject,
+                                            selectedTab = selectedExternalTab,
+                                            islamicQuery = islamicExternalQuery,
+                                            legalQuery = legalExternalQuery,
+                                            islamicCandidates = islamicExternalCandidates,
+                                            legalCandidates = legalExternalCandidates,
+                                            islamicExternalSources = islamicEngineExternalSources,
+                                            legalExternalSources = legalEngineExternalSources,
+                                            importedUrls = importedCandidateUrls,
+                                            searchingTab = isSearchingExternalTab,
+                                            importingCandidateId = importingExternalCandidateId,
+                                            searchError = externalSearchError,
+                                            importError = externalImportError,
+                                            onSelectTab = viewModel::selectExternalTab,
+                                            onQueryChange = viewModel::updateExternalSearchQuery,
+                                            onSearch = { tab -> viewModel.searchExternalSources(tab) },
+                                            onImportCandidate = viewModel::importExternalCandidate,
+                                            onDismissError = viewModel::clearExternalErrors,
+                                            onOpenEngineModule = { tab ->
+                                                currentModule = when (tab) {
+                                                    ExternalSearchTab.ISLAMIC -> WorkspaceModule.ISLAMIC_RESEARCH
+                                                    ExternalSearchTab.LEGAL -> WorkspaceModule.TUNISIAN_LAW
+                                                }
+                                            }
+                                        )
 
                                         WorkspaceModule.RETRIEVAL -> ResearchRetrievalModule(
                                             project = loadedProject,

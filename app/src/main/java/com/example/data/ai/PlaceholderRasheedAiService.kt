@@ -4,6 +4,11 @@ import com.example.domain.model.AcademicReviewEngine
 import com.example.domain.model.AiAssistanceMode
 import com.example.domain.model.BibliographyResult
 import com.example.domain.model.DocumentSection
+import com.example.domain.model.EngineAffiliation
+import com.example.domain.model.ExternalConnectorPolicy
+import com.example.domain.model.ExternalSearchTab
+import com.example.domain.model.ExternalSourceCandidate
+import com.example.domain.model.ExternalUrlExtractionResult
 import com.example.domain.model.ExtractedGuidePage
 import com.example.domain.model.ExtractedGuideRule
 import com.example.domain.model.FootnoteRecord
@@ -414,6 +419,26 @@ class PlaceholderRasheedAiService : RasheedAiService {
         RasheedAiException(
             category = AiErrorCategory.OTHER,
             userMessage = "البحث الدلالي بالتضمينات يتطلب تفعيل Firebase (Firebase AI Logic). استخدم البحث النصي أو الكلمات المفتاحية."
+        )
+    )
+
+    override suspend fun searchExternalSources(
+        query: String,
+        tab: ExternalSearchTab
+    ): Result<List<ExternalSourceCandidate>> = Result.failure(
+        RasheedAiException(
+            category = AiErrorCategory.OTHER,
+            userMessage = "البحث في المصادر الخارجية المقيّد بالنطاق (${tab.siteOperatorClause}) يتطلب تفعيل Firebase (Firebase AI Logic)."
+        )
+    )
+
+    override suspend fun extractTextFromUrl(
+        directUrl: String,
+        engine: EngineAffiliation
+    ): Result<ExternalUrlExtractionResult> = Result.failure(
+        RasheedAiException(
+            category = AiErrorCategory.OTHER,
+            userMessage = ExternalConnectorPolicy.URL_READ_ERROR_AR
         )
     )
 

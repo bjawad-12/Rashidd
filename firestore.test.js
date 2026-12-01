@@ -3379,6 +3379,123 @@ test("Prompt 10 Test 16: exports history is immutable after creation (no update 
   );
 });
 
+test("Prompt 12 Test 17: EXTERNAL_URL sources persist with strict engineAffiliation and reject invalid/mutated engineAffiliation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const now = new Date(Date.now() - 2000);
 
+  const projRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("projects")
+    .doc("proj_ext_12");
+  await assertSucceeds(projRef.set(validProjectPayload(ALICE_UID)));
 
+  const islamicRef = projRef.collection("sources").doc("src_ext_islamic");
+  await assertSucceeds(
+    islamicRef.set({
+      userId: ALICE_UID,
+      projectId: "proj_ext_12",
+      sourceId: "src_ext_islamic",
+      discoveryMethod: "EXTERNAL_URL",
+      sourceRole: "PRIMARY_SOURCE",
+      author: "ابن رشد الحفيد",
+      title: "بداية المجتهد — باب الغرر",
+      pageCount: 1,
+      sourceType: "FIQH_USUL",
+      language: "العربية",
+      verificationStatus: "partially_verified",
+      sourceUrl: "https://shamela.ws/book/21696/512",
+      extractionMethod: "GEMINI_URL_CONTEXT",
+      engineAffiliation: "ENGINE_ISLAMIC",
+      manualExcerpt: "واتفقوا على أن الغرر الكثير في المبيعات لا يجوز.",
+      manualExcerptPage: 1,
+      extractionStatus: "extracted",
+      hasOcrPages: false,
+      collections: ["البحث الشرعي الخارجي"],
+      tags: ["shamela.ws", "ENGINE_ISLAMIC"],
+      fieldOrigins: {},
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
 
+  const legalRef = projRef.collection("sources").doc("src_ext_legal");
+  await assertSucceeds(
+    legalRef.set({
+      userId: ALICE_UID,
+      projectId: "proj_ext_12",
+      sourceId: "src_ext_legal",
+      discoveryMethod: "EXTERNAL_URL",
+      sourceRole: "PRIMARY_SOURCE",
+      author: "Légifrance (legifrance.gouv.fr)",
+      title: "Code civil — Article 1101",
+      pageCount: 1,
+      sourceType: "LEGISLATION",
+      language: "العربية والفرنسية",
+      verificationStatus: "partially_verified",
+      sourceUrl: "https://www.legifrance.gouv.fr/codes/article_lc/LEGIARTI000032006577",
+      extractionMethod: "GEMINI_URL_CONTEXT",
+      engineAffiliation: "ENGINE_LEGAL",
+      manualExcerpt: "Le contrat est un accord de volontés entre deux ou plusieurs personnes.",
+      manualExcerptPage: 1,
+      extractionStatus: "extracted",
+      hasOcrPages: false,
+      collections: ["البحث القانوني الخارجي"],
+      tags: ["legifrance.gouv.fr", "ENGINE_LEGAL"],
+      fieldOrigins: {},
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Engine-isolated query for ENGINE_ISLAMIC returns ONLY Islamic external source
+  const islamicSnap = await assertSucceeds(
+    projRef.collection("sources").where("engineAffiliation", "==", "ENGINE_ISLAMIC").get()
+  );
+  if (islamicSnap.size !== 1 || islamicSnap.docs[0].id !== "src_ext_islamic") {
+    throw new Error("Expected strictly 1 ENGINE_ISLAMIC external source");
+  }
+
+  // Engine-isolated query for ENGINE_LEGAL returns ONLY Legal external source
+  const legalSnap = await assertSucceeds(
+    projRef.collection("sources").where("engineAffiliation", "==", "ENGINE_LEGAL").get()
+  );
+  if (legalSnap.size !== 1 || legalSnap.docs[0].id !== "src_ext_legal") {
+    throw new Error("Expected strictly 1 ENGINE_LEGAL external source");
+  }
+
+  // Reject EXTERNAL_URL with ENGINE_NEUTRAL or invalid engineAffiliation
+  await assertFails(
+    projRef.collection("sources").doc("src_ext_bad_engine").set({
+      userId: ALICE_UID,
+      projectId: "proj_ext_12",
+      sourceId: "src_ext_bad_engine",
+      discoveryMethod: "EXTERNAL_URL",
+      sourceRole: "PRIMARY_SOURCE",
+      author: "Test",
+      title: "Invalid neutral external source",
+      pageCount: 1,
+      sourceType: "OTHER",
+      language: "العربية",
+      verificationStatus: "unverified",
+      sourceUrl: "https://shamela.ws/book/1/1",
+      extractionMethod: "GEMINI_URL_CONTEXT",
+      engineAffiliation: "ENGINE_NEUTRAL",
+      extractionStatus: "extracted",
+      hasOcrPages: false,
+      collections: [],
+      tags: [],
+      fieldOrigins: {},
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Reject mutating engineAffiliation from ENGINE_ISLAMIC to ENGINE_LEGAL
+  await assertFails(
+    islamicRef.update({
+      engineAffiliation: "ENGINE_LEGAL",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+});
