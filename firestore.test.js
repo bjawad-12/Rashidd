@@ -3144,5 +3144,241 @@ test("Prompt 9 Test 16 & 17: ai_logs records all Prompt 9 audit fields, is immut
   );
 });
 
+test("Prompt 10 Test 14: exports subcollection enforces ownership, parent project existence, and schema bounds for DOCX and PDF", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // Orphan export without parent project MUST FAIL
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("projects")
+      .doc("missing_proj_exp")
+      .collection("exports")
+      .doc("exp_orphan")
+      .set({
+        exportId: "exp_orphan",
+        userId: ALICE_UID,
+        projectId: "missing_proj_exp",
+        format: "DOCX",
+        fileName: "thesis_v1.docx",
+        filePath: "/data/user/0/files/thesis_v1.docx",
+        documentVersion: 1,
+        exportedAt: now,
+        status: "SUCCESS",
+        validationChecks: ["أجزاء OOXML مكتملة"],
+      })
+  );
+
+  const projRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("projects")
+    .doc("proj_exp_14");
+  await assertSucceeds(projRef.set(validProjectPayload(ALICE_UID)));
+
+  // Owner DOCX export record succeeds
+  await assertSucceeds(
+    projRef.collection("exports").doc("exp_docx_1").set({
+      exportId: "exp_docx_1",
+      userId: ALICE_UID,
+      projectId: "proj_exp_14",
+      format: "DOCX",
+      fileName: "thesis_v1.docx",
+      filePath: "/data/user/0/files/thesis_v1.docx",
+      documentVersion: 1,
+      exportedAt: now,
+      status: "SUCCESS",
+      validationChecks: ["أجزاء OOXML مكتملة (9)", "تطابق الهوامش 2/2"],
+    })
+  );
+
+  // Owner PDF export record (with FAILED status + errorMessage) succeeds
+  await assertSucceeds(
+    projRef.collection("exports").doc("exp_pdf_2").set({
+      exportId: "exp_pdf_2",
+      userId: ALICE_UID,
+      projectId: "proj_exp_14",
+      format: "PDF",
+      fileName: "thesis_v2.pdf",
+      filePath: "/data/user/0/files/thesis_v2.pdf",
+      documentVersion: 2,
+      exportedAt: now,
+      status: "FAILED",
+      validationChecks: ["فحص ترويسة %PDF-: فشل"],
+      errorMessage: "الملف لا يبدأ بترويسة %PDF-",
+    })
+  );
+
+  // Owner get & list succeed
+  await assertSucceeds(projRef.collection("exports").doc("exp_docx_1").get());
+  await assertSucceeds(projRef.collection("exports").get());
+
+  // Invalid format / @DocumentId id / future timestamp rejected
+  await assertFails(
+    projRef.collection("exports").doc("exp_bad_fmt").set({
+      exportId: "exp_bad_fmt",
+      userId: ALICE_UID,
+      projectId: "proj_exp_14",
+      format: "RTF",
+      fileName: "thesis.rtf",
+      filePath: "/tmp/thesis.rtf",
+      documentVersion: 3,
+      exportedAt: now,
+      status: "SUCCESS",
+      validationChecks: ["ok"],
+    })
+  );
+  await assertFails(
+    projRef.collection("exports").doc("exp_bad_id").set({
+      id: "exp_bad_id",
+      exportId: "exp_bad_id",
+      userId: ALICE_UID,
+      projectId: "proj_exp_14",
+      format: "DOCX",
+      fileName: "thesis.docx",
+      filePath: "/tmp/thesis.docx",
+      documentVersion: 3,
+      exportedAt: now,
+      status: "SUCCESS",
+      validationChecks: ["ok"],
+    })
+  );
+  await assertFails(
+    projRef.collection("exports").doc("exp_future").set({
+      exportId: "exp_future",
+      userId: ALICE_UID,
+      projectId: "proj_exp_14",
+      format: "DOCX",
+      fileName: "thesis.docx",
+      filePath: "/tmp/thesis.docx",
+      documentVersion: 3,
+      exportedAt: new Date(Date.now() + 60000),
+      status: "SUCCESS",
+      validationChecks: ["ok"],
+    })
+  );
+});
+
+test("Prompt 10 Test 15: exports subcollection enforces cross-user and unauthenticated isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const now = new Date(Date.now() - 2000);
+
+  const projRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("projects")
+    .doc("proj_exp_15");
+  await assertSucceeds(projRef.set(validProjectPayload(ALICE_UID)));
+
+  await assertSucceeds(
+    projRef.collection("exports").doc("exp_15").set({
+      exportId: "exp_15",
+      userId: ALICE_UID,
+      projectId: "proj_exp_15",
+      format: "DOCX",
+      fileName: "thesis_v1.docx",
+      filePath: "/data/user/0/files/thesis_v1.docx",
+      documentVersion: 1,
+      exportedAt: now,
+      status: "SUCCESS",
+      validationChecks: ["valid"],
+    })
+  );
+
+  // Unauthenticated read/list/write MUST FAIL
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("projects").doc("proj_exp_15").collection("exports").doc("exp_15").get()
+  );
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("projects").doc("proj_exp_15").collection("exports").get()
+  );
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("projects").doc("proj_exp_15").collection("exports").doc("exp_unauth").set({
+      exportId: "exp_unauth",
+      userId: ALICE_UID,
+      projectId: "proj_exp_15",
+      format: "PDF",
+      fileName: "hack.pdf",
+      filePath: "/tmp/hack.pdf",
+      documentVersion: 2,
+      exportedAt: now,
+      status: "SUCCESS",
+      validationChecks: ["ok"],
+    })
+  );
+
+  // Cross-user Bob read/list/create MUST FAIL
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("projects").doc("proj_exp_15").collection("exports").doc("exp_15").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("projects").doc("proj_exp_15").collection("exports").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("projects").doc("proj_exp_15").collection("exports").doc("exp_bob").set({
+      exportId: "exp_bob",
+      userId: BOB_UID,
+      projectId: "proj_exp_15",
+      format: "PDF",
+      fileName: "bob.pdf",
+      filePath: "/tmp/bob.pdf",
+      documentVersion: 2,
+      exportedAt: now,
+      status: "SUCCESS",
+      validationChecks: ["ok"],
+    })
+  );
+});
+
+test("Prompt 10 Test 16: exports history is immutable after creation (no update or delete even by owner)", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  const projRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("projects")
+    .doc("proj_exp_16");
+  await assertSucceeds(projRef.set(validProjectPayload(ALICE_UID)));
+
+  const expRef = projRef.collection("exports").doc("exp_immutable");
+  await assertSucceeds(
+    expRef.set({
+      exportId: "exp_immutable",
+      userId: ALICE_UID,
+      projectId: "proj_exp_16",
+      format: "PDF",
+      fileName: "thesis_v1.pdf",
+      filePath: "/data/user/0/files/thesis_v1.pdf",
+      documentVersion: 1,
+      exportedAt: now,
+      status: "SUCCESS",
+      validationChecks: ["%PDF- valid"],
+    })
+  );
+
+  // Owner update MUST FAIL
+  await assertFails(
+    expRef.update({
+      status: "FAILED",
+      errorMessage: "tampered",
+    })
+  );
+
+  // Owner delete MUST FAIL
+  await assertFails(expRef.delete());
+
+  // Cross-user update/delete MUST FAIL
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("projects").doc("proj_exp_16").collection("exports").doc("exp_immutable").delete()
+  );
+});
+
+
 
 

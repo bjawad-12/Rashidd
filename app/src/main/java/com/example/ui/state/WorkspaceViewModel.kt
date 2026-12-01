@@ -1,6 +1,7 @@
 package com.example.ui.state
 
 import android.content.ContentResolver
+import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -107,9 +108,20 @@ import com.example.domain.model.SupervisorNoteType
 import com.example.domain.model.TunisianLegalEngine
 import com.example.domain.model.UniversityGuideDocument
 import com.example.domain.model.UniversityGuideRule
+import com.example.data.export.PdfDocumentExporter
+import com.example.data.export.WordDocxExporter
 import com.example.domain.model.AcademicIntegrityEngine
 import com.example.domain.model.AiInterventionSummary
 import com.example.domain.model.AiInterventionType
+import com.example.domain.model.ExportAppendix
+import com.example.domain.model.ExportDocumentPayload
+import com.example.domain.model.ExportFormat
+import com.example.domain.model.ExportFormattingConfig
+import com.example.domain.model.ExportGuideFormattingResolver
+import com.example.domain.model.ExportRecord
+import com.example.domain.model.ExportResult
+import com.example.domain.model.ExportStatus
+import com.example.domain.model.ExportValidationReport
 import com.example.domain.model.IntegrityCheckRecord
 import com.example.domain.model.IntegrityCheckType
 import com.example.domain.model.IntegrityIssue
@@ -118,6 +130,7 @@ import com.example.domain.model.IntegritySeverity
 import com.example.domain.model.IssueResolutionStatus
 import com.example.domain.model.OwnershipQuestionAnswer
 import com.example.domain.model.OwnershipTestRecord
+import com.example.domain.model.ResearcherProfile
 import com.example.domain.model.RevisionHistorySummary
 import com.example.domain.model.SimilarityCandidate
 import com.example.domain.model.toMethodologyProfile
@@ -137,6 +150,10 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 
 data class PendingUploadedSourceDraft(
@@ -678,6 +695,43 @@ class WorkspaceViewModel(
 
     private val _isRunningIntegrityCheck = MutableStateFlow(false)
     val isRunningIntegrityCheck: StateFlow<Boolean> = _isRunningIntegrityCheck.asStateFlow()
+
+    // --- Prompt 10: Final Export System (Word DOCX + PDF) ---
+
+    private val researcherProfileState: StateFlow<ResearcherProfile?> =
+        repository.observeProfile(currentUserId)
+            .catch { emit(null) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+
+    val exportsState: StateFlow<UiState<List<ExportRecord>>> =
+        repository.observeExports(currentUserId, projectId)
+            .asUiStateFlow(viewModelScope, TAG, "تعذّر تحميل سجل الإخراج النهائي.")
+
+    private val _localExports = MutableStateFlow<List<ExportRecord>>(emptyList())
+
+    val activeExports: StateFlow<List<ExportRecord>> =
+        combine(exportsState, _localExports) { remoteUi, localList ->
+            val remote = (remoteUi as? UiState.Success)?.data.orEmpty()
+            mergeById(localList, remote) { it.resolvedExportId() }
+                .sortedByDescending { it.documentVersion }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val activeExportFormattingConfig: StateFlow<ExportFormattingConfig> =
+        combine(extractedRulesState, legacyGuideRulesState) { extractedUi, legacyUi ->
+            val extracted = (extractedUi as? UiState.Success)?.data.orEmpty()
+            val legacy = (legacyUi as? UiState.Success)?.data.orEmpty()
+            ExportGuideFormattingResolver.resolve(extractedRules = extracted, legacyRules = legacy)
+        }.stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000L),
+            ExportGuideFormattingResolver.resolve()
+        )
+
+    private val _latestExportResult = MutableStateFlow<ExportResult?>(null)
+    val latestExportResult: StateFlow<ExportResult?> = _latestExportResult.asStateFlow()
+
+    private val _isExporting = MutableStateFlow(false)
+    val isExporting: StateFlow<Boolean> = _isExporting.asStateFlow()
 
     fun clearFeedback() {
         _message.value = null
@@ -4376,6 +4430,252 @@ class WorkspaceViewModel(
         )
         _integrityReportState.value = report
         return report
+    }
+
+    fun exportProjectToWord(
+        outputDir: File,
+        researcherNameOverride: String? = null,
+        appendices: List<ExportAppendix> = emptyList(),
+        sectionsOverride: List<DocumentSection>? = null,
+        outlineOverride: List<OutlineNode>? = null,
+        footnotesOverride: List<FootnoteRecord>? = null,
+        sourcesOverride: List<SourceRecord>? = null,
+        onCompleted: ((ExportResult) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            _isExporting.value = true
+            val result = performWordExportInternal(
+                outputDir = outputDir,
+                researcherNameOverride = researcherNameOverride,
+                appendices = appendices,
+                sectionsOverride = sectionsOverride,
+                outlineOverride = outlineOverride,
+                footnotesOverride = footnotesOverride,
+                sourcesOverride = sourcesOverride
+            )
+            _latestExportResult.value = result
+            _localExports.value = mergeById(listOf(result.record), _localExports.value) {
+                it.resolvedExportId()
+            }
+            if (result.validation.isValid) {
+                _message.value = "تم تصدير ملف Word بنجاح: ${result.record.fileName}"
+            } else {
+                _error.value = result.record.errorMessage ?: "فشل التحقق من ملف Word المُصدّر."
+            }
+            _isExporting.value = false
+            onCompleted?.invoke(result)
+        }
+    }
+
+    internal suspend fun performWordExportInternal(
+        outputDir: File,
+        researcherNameOverride: String? = null,
+        appendices: List<ExportAppendix> = emptyList(),
+        sectionsOverride: List<DocumentSection>? = null,
+        outlineOverride: List<OutlineNode>? = null,
+        footnotesOverride: List<FootnoteRecord>? = null,
+        sourcesOverride: List<SourceRecord>? = null
+    ): ExportResult {
+        val payload = buildExportDocumentPayload(
+            researcherNameOverride = researcherNameOverride,
+            appendices = appendices,
+            sectionsOverride = sectionsOverride,
+            outlineOverride = outlineOverride,
+            footnotesOverride = footnotesOverride,
+            sourcesOverride = sourcesOverride
+        )
+        val nextVersion = (activeExports.value.maxOfOrNull { it.documentVersion } ?: 0L) + 1L
+        val safeBase = payload.project.title
+            .replace(Regex("[^\\p{L}\\p{N}_-]+"), "_")
+            .trim('_')
+            .take(40)
+            .ifBlank { "rasheed_thesis" }
+        val fileName = "${safeBase}_v${nextVersion}.docx"
+        val outFile = File(outputDir, fileName)
+
+        val validation = withContext(Dispatchers.IO) {
+            runCatching {
+                WordDocxExporter.exportToFile(payload, outFile)
+            }.getOrElse { err ->
+                ExportValidationReport(
+                    isValid = false,
+                    status = ExportStatus.FAILED,
+                    checks = listOf("توليد ملف DOCX: فشل (${err.localizedMessage ?: "خطأ غير متوقع"})"),
+                    errorMessage = err.localizedMessage ?: "تعذّر إنشاء ملف Word."
+                )
+            }
+        }
+
+        val combinedChecks = (validation.checks + payload.formattingConfig.appliedRulesLog.take(8)).take(30)
+        val localId = "exp_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+        val draftRecord = ExportRecord(
+            id = localId,
+            exportId = localId,
+            userId = currentUserId,
+            projectId = projectId,
+            format = ExportFormat.DOCX.name,
+            fileName = fileName,
+            filePath = outFile.absolutePath,
+            documentVersion = nextVersion,
+            exportedAt = Timestamp.now(),
+            status = validation.status.name,
+            validationChecks = combinedChecks,
+            errorMessage = validation.errorMessage
+        )
+
+        val savedId = runCatching {
+            repository.saveExportRecord(currentUserId, projectId, draftRecord).getOrNull()
+        }.getOrNull() ?: localId
+
+        val finalRecord = draftRecord.copy(id = savedId, exportId = savedId)
+        val fileBytes = if (outFile.exists()) outFile.length() else 0L
+        return ExportResult(
+            record = finalRecord,
+            validation = validation,
+            fileSizeBytes = fileBytes
+        )
+    }
+
+    fun exportProjectToPdf(
+        outputDir: File,
+        context: Context? = null,
+        researcherNameOverride: String? = null,
+        appendices: List<ExportAppendix> = emptyList(),
+        sectionsOverride: List<DocumentSection>? = null,
+        outlineOverride: List<OutlineNode>? = null,
+        footnotesOverride: List<FootnoteRecord>? = null,
+        sourcesOverride: List<SourceRecord>? = null,
+        onCompleted: ((ExportResult) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            _isExporting.value = true
+            val result = performPdfExportInternal(
+                outputDir = outputDir,
+                context = context,
+                researcherNameOverride = researcherNameOverride,
+                appendices = appendices,
+                sectionsOverride = sectionsOverride,
+                outlineOverride = outlineOverride,
+                footnotesOverride = footnotesOverride,
+                sourcesOverride = sourcesOverride
+            )
+            _latestExportResult.value = result
+            _localExports.value = mergeById(listOf(result.record), _localExports.value) {
+                it.resolvedExportId()
+            }
+            if (result.validation.isValid) {
+                _message.value = "تم تصدير ملف PDF بنجاح: ${result.record.fileName}"
+            } else {
+                _error.value = result.record.errorMessage ?: "فشل التحقق من ملف PDF المُصدّر."
+            }
+            _isExporting.value = false
+            onCompleted?.invoke(result)
+        }
+    }
+
+    internal suspend fun performPdfExportInternal(
+        outputDir: File,
+        context: Context? = null,
+        researcherNameOverride: String? = null,
+        appendices: List<ExportAppendix> = emptyList(),
+        sectionsOverride: List<DocumentSection>? = null,
+        outlineOverride: List<OutlineNode>? = null,
+        footnotesOverride: List<FootnoteRecord>? = null,
+        sourcesOverride: List<SourceRecord>? = null
+    ): ExportResult {
+        val payload = buildExportDocumentPayload(
+            researcherNameOverride = researcherNameOverride,
+            appendices = appendices,
+            sectionsOverride = sectionsOverride,
+            outlineOverride = outlineOverride,
+            footnotesOverride = footnotesOverride,
+            sourcesOverride = sourcesOverride
+        )
+        val nextVersion = (activeExports.value.maxOfOrNull { it.documentVersion } ?: 0L) + 1L
+        val safeBase = payload.project.title
+            .replace(Regex("[^\\p{L}\\p{N}_-]+"), "_")
+            .trim('_')
+            .take(40)
+            .ifBlank { "rasheed_thesis" }
+        val fileName = "${safeBase}_v${nextVersion}.pdf"
+        val outFile = File(outputDir, fileName)
+
+        val validation = withContext(Dispatchers.IO) {
+            runCatching {
+                PdfDocumentExporter.exportToFile(payload, outFile, context)
+            }.getOrElse { err ->
+                ExportValidationReport(
+                    isValid = false,
+                    status = ExportStatus.FAILED,
+                    checks = listOf("توليد ملف PDF: فشل (${err.localizedMessage ?: "خطأ غير متوقع"})"),
+                    errorMessage = err.localizedMessage ?: "تعذّر إنشاء ملف PDF."
+                )
+            }
+        }
+
+        val combinedChecks = (validation.checks + payload.formattingConfig.appliedRulesLog.take(6)).take(30)
+        val localId = "exp_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+        val draftRecord = ExportRecord(
+            id = localId,
+            exportId = localId,
+            userId = currentUserId,
+            projectId = projectId,
+            format = ExportFormat.PDF.name,
+            fileName = fileName,
+            filePath = outFile.absolutePath,
+            documentVersion = nextVersion,
+            exportedAt = Timestamp.now(),
+            status = validation.status.name,
+            validationChecks = combinedChecks,
+            errorMessage = validation.errorMessage
+        )
+
+        val savedId = runCatching {
+            repository.saveExportRecord(currentUserId, projectId, draftRecord).getOrNull()
+        }.getOrNull() ?: localId
+
+        val finalRecord = draftRecord.copy(id = savedId, exportId = savedId)
+        val fileBytes = if (outFile.exists()) outFile.length() else 0L
+        return ExportResult(
+            record = finalRecord,
+            validation = validation,
+            fileSizeBytes = fileBytes
+        )
+    }
+
+    internal fun buildExportDocumentPayload(
+        researcherNameOverride: String? = null,
+        appendices: List<ExportAppendix> = emptyList(),
+        sectionsOverride: List<DocumentSection>? = null,
+        outlineOverride: List<OutlineNode>? = null,
+        footnotesOverride: List<FootnoteRecord>? = null,
+        sourcesOverride: List<SourceRecord>? = null
+    ): ExportDocumentPayload {
+        val project = currentProjectOrDefault()
+        val sections = withAppliedUnsavedDrafts(sectionsOverride ?: currentSectionsSnapshot())
+        val outline = outlineOverride ?: (outlineState.value as? UiState.Success)?.data.orEmpty()
+        val footnotes = footnotesOverride ?: (footnotesState.value as? UiState.Success)?.data.orEmpty()
+        val sources = sourcesOverride ?: (sourceRecordsState.value as? UiState.Success)?.data.orEmpty()
+        val extractedRules = (extractedRulesState.value as? UiState.Success)?.data.orEmpty()
+        val legacyRules = (legacyGuideRulesState.value as? UiState.Success)?.data.orEmpty()
+        val formatting = ExportGuideFormattingResolver.resolve(extractedRules, legacyRules)
+        val researcherName = researcherNameOverride?.takeIf { it.isNotBlank() }
+            ?: researcherProfileState.value?.displayName?.takeIf { it.isNotBlank() }
+            ?: "الباحث"
+        val dateLabel = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
+        return ExportDocumentPayload(
+            project = project,
+            researcherName = researcherName,
+            exportDateLabel = dateLabel,
+            outlineNodes = outline,
+            sections = sections,
+            footnotes = footnotes,
+            sources = sources,
+            citationStyle = _selectedCitationStyle.value,
+            formattingConfig = formatting,
+            appendices = appendices
+        )
     }
 
     private suspend fun recordDetailedAiLog(

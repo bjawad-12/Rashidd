@@ -830,6 +830,25 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["testId", "userId", "projectId", "sectionId", "sectionTitle", "questionsAndAnswers", "disclaimerAr", "createdAt", "updatedAt"]
+    },
+    "ExportRecord": {
+      "title": "ExportRecord",
+      "description": "Append-only record of a generated Word DOCX or PDF export and its post-export validation checks (Prompt 10).",
+      "type": "object",
+      "properties": {
+        "exportId": { "type": "string" },
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "format": { "type": "string", "enum": ["DOCX", "PDF"] },
+        "fileName": { "type": "string" },
+        "filePath": { "type": "string" },
+        "documentVersion": { "type": "integer" },
+        "exportedAt": { "type": "string", "format": "date-time" },
+        "status": { "type": "string", "enum": ["SUCCESS", "FAILED", "PARTIAL"] },
+        "validationChecks": { "type": "array" },
+        "errorMessage": { "type": "string" }
+      },
+      "required": ["exportId", "userId", "projectId", "format", "fileName", "filePath", "documentVersion", "exportedAt", "status", "validationChecks"]
     }
   },
   "firestore": {
@@ -932,6 +951,10 @@
     "/users/{userId}/projects/{projectId}/ownership_tests/{testId}": {
       "schema": { "$ref": "#/entities/OwnershipTestRecord" },
       "description": "Optional educational researcher ownership Q&A cards (Prompt 9)."
+    },
+    "/users/{userId}/projects/{projectId}/exports/{exportId}": {
+      "schema": { "$ref": "#/entities/ExportRecord" },
+      "description": "Append-only Word DOCX and PDF export history with post-export validation results (Prompt 10)."
     }
   }
 }

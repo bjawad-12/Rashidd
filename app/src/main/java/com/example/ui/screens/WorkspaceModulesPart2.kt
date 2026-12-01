@@ -1534,66 +1534,6 @@ fun IntegrityAndReviewModule(
     }
 }
 
-@Composable
-fun ExportReadinessModule(
-    project: ResearchProject,
-    sections: List<DocumentSection>,
-    sources: List<ResearchSource>,
-    guideRules: List<UniversityGuideRule>,
-    pendingNotesCount: Int
-) {
-    val totalWords = sections.sumOf { it.wordCount }
-    val confirmedRules = guideRules.count { it.confirmedByResearcher }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        item {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
-                modifier = Modifier.widthIn(max = 860.dp).fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = "جاهزية الإخراج النهائي (Word DOCX / PDF)",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "المشروع: ${project.title}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        text = "• مقاطع المتن الجاهزة: ${sections.size} ($totalWords كلمة)\n" +
-                            "• المصادر المسجلة: ${sources.size}\n" +
-                            "• قواعد دليل الجامعة المؤكدة: $confirmedRules من أصل ${guideRules.size}\n" +
-                            "• ملاحظات المشرف غير المكتملة: $pendingNotesCount",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        shape = MaterialTheme.shapes.small,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "ملاحظة المرحلة التأسيسية: سيتم بناء محرك التصدير الحقيقي لملفات Word (.docx) بالهوامش السفلية الحقيقية والفهارس الآلية وملفات PDF وفحص ما بعد الإخراج في المرحلة التاسعة من خارطة البناء.",
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(12.dp)
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
 
 @Composable
 private fun StageFoundationCard(

@@ -856,6 +856,20 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidExportRecord(data, userId, projectId, exportId) {
+      return data.userId == userId &&
+             data.projectId == projectId &&
+             data.exportId == exportId &&
+             data.format in ['DOCX', 'PDF'] &&
+             data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 260 &&
+             data.filePath is string && data.filePath.size() >= 1 && data.filePath.size() <= 1000 &&
+             data.documentVersion is int && data.documentVersion >= 1 && data.documentVersion <= 1000000 &&
+             data.exportedAt is timestamp && data.exportedAt <= request.time &&
+             data.status in ['SUCCESS', 'FAILED', 'PARTIAL'] &&
+             data.validationChecks is list && data.validationChecks.size() <= 30 &&
+             (!('errorMessage' in data) || data.errorMessage == null || (data.errorMessage is string && data.errorMessage.size() <= 1000));
+    }
+
     function projectExists(userId, projectId) {
       return exists(/databases/$(database)/documents/users/$(userId)/projects/$(projectId));
     }
@@ -1912,6 +1926,31 @@ service cloud.firestore {
                            ]);
 
           allow delete: if isOwner(userId) && isValidId(testId);
+        }
+
+        // 21. Final Export History (Prompt 10 — Append-only DOCX / PDF export logs)
+        match /exports/{exportId} {
+          allow get: if isOwner(userId) && isValidId(exportId);
+          allow list: if isOwner(userId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(projectId) &&
+                           isValidId(exportId) &&
+                           projectExists(userId, projectId) &&
+                           incoming().keys().hasAll([
+                             'exportId', 'userId', 'projectId', 'format',
+                             'fileName', 'filePath', 'documentVersion',
+                             'exportedAt', 'status', 'validationChecks'
+                           ]) &&
+                           incoming().keys().hasOnly([
+                             'exportId', 'userId', 'projectId', 'format',
+                             'fileName', 'filePath', 'documentVersion',
+                             'exportedAt', 'status', 'validationChecks', 'errorMessage'
+                           ]) &&
+                           isValidExportRecord(incoming(), userId, projectId, exportId);
+
+          allow update: if false;
+          allow delete: if false;
         }
       }
     }

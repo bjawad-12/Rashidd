@@ -184,6 +184,10 @@ fun WorkspaceShell(
     val integrityReportState by viewModel.integrityReportState.collectAsStateWithLifecycle()
     val selectedSimilarityCandidate by viewModel.selectedSimilarityCandidateForComparison.collectAsStateWithLifecycle()
     val isRunningIntegrityCheck by viewModel.isRunningIntegrityCheck.collectAsStateWithLifecycle()
+    val activeExports by viewModel.activeExports.collectAsStateWithLifecycle()
+    val activeExportFormattingConfig by viewModel.activeExportFormattingConfig.collectAsStateWithLifecycle()
+    val latestExportResult by viewModel.latestExportResult.collectAsStateWithLifecycle()
+    val isExporting by viewModel.isExporting.collectAsStateWithLifecycle()
 
     LaunchedEffect(message, error) {
         val text = error ?: message
@@ -850,15 +854,25 @@ fun WorkspaceShell(
                                             onGenerateReport = { viewModel.generateIntegrityReport() }
                                         )
 
-                                        WorkspaceModule.EXPORT -> ExportReadinessModule(
-                                            project = loadedProject,
-                                            sections = sections,
-                                            sources = sources,
-                                            guideRules = guideRules,
-                                            pendingNotesCount = notes.count {
-                                                it.statusEnum().name in listOf("NEW", "IN_PROGRESS", "NEEDS_CLARIFICATION")
-                                            }
-                                        )
+                                        WorkspaceModule.EXPORT -> {
+                                            val exportContext = androidx.compose.ui.platform.LocalContext.current
+                                            ExportReadinessModule(
+                                                project = loadedProject,
+                                                sections = sections,
+                                                sources = sources,
+                                                footnotes = footnotes,
+                                                guideRules = guideRules,
+                                                pendingNotesCount = notes.count {
+                                                    it.statusEnum().name in listOf("NEW", "IN_PROGRESS", "NEEDS_CLARIFICATION")
+                                                },
+                                                formattingConfig = activeExportFormattingConfig,
+                                                exportHistory = activeExports,
+                                                latestExportResult = latestExportResult,
+                                                isExporting = isExporting,
+                                                onExportWord = { outDir -> viewModel.exportProjectToWord(outDir) },
+                                                onExportPdf = { outDir -> viewModel.exportProjectToPdf(outDir, exportContext) }
+                                            )
+                                        }
                                     }
                                 }
                             }

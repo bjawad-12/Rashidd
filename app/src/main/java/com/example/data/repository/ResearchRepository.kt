@@ -13,6 +13,9 @@ import com.example.domain.model.DegreeLevel
 import com.example.domain.model.DisciplineCategory
 import com.example.domain.model.DiscoveryMethod
 import com.example.domain.model.DocumentSection
+import com.example.domain.model.ExportFormat
+import com.example.domain.model.ExportRecord
+import com.example.domain.model.ExportStatus
 import com.example.domain.model.ExtractedGuideRule
 import com.example.domain.model.ExtractedRuleCategory
 import com.example.domain.model.ExtractedSourcePage
@@ -143,7 +146,7 @@ open class ResearchRepository(
 
     // --- 1. Researcher Profile ---
 
-    fun observeProfile(userId: String): Flow<ResearcherProfile?> {
+    open fun observeProfile(userId: String): Flow<ResearcherProfile?> {
         val path = "users/$userId"
         return safeSnapshotFlow(
             uid = userId,
@@ -3604,6 +3607,71 @@ open class ResearchRepository(
         }
     }
 
+    open fun observeExports(userId: String, projectId: String): Flow<List<ExportRecord>> {
+        val path = "users/$userId/projects/$projectId/exports"
+        return safeSnapshotFlow(
+            uid = userId,
+            path = path,
+            opType = OperationType.LIST,
+            upstream = db.collection("users").document(userId)
+                .collection("projects").document(projectId)
+                .collection("exports")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.documents.mapNotNull { doc ->
+                        doc.toObject(
+                            ExportRecord::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    }.sortedByDescending { it.exportedAt?.seconds ?: it.documentVersion }
+                }
+        )
+    }
+
+    open suspend fun saveExportRecord(
+        userId: String,
+        projectId: String,
+        record: ExportRecord
+    ): Result<String> {
+        var path = "users/$userId/projects/$projectId/exports"
+        return try {
+            val uid = requireUserId(userId)
+            val col = db.collection("users").document(uid)
+                .collection("projects").document(projectId)
+                .collection("exports")
+            val docRef = if (record.resolvedExportId().isNotBlank()) {
+                col.document(record.resolvedExportId())
+            } else {
+                col.document()
+            }
+            val eid = docRef.id
+            path = docRef.path
+
+            val payload = mutableMapOf<String, Any>(
+                "exportId" to eid,
+                "userId" to uid,
+                "projectId" to projectId,
+                "format" to record.formatEnum().name,
+                "fileName" to record.fileName.take(260).ifEmpty { "rasheed_export.${record.formatEnum().extension}" },
+                "filePath" to record.filePath.take(1000).ifEmpty { record.fileName },
+                "documentVersion" to record.documentVersion.coerceAtLeast(1L),
+                "exportedAt" to FieldValue.serverTimestamp(),
+                "status" to record.statusEnum().name,
+                "validationChecks" to record.validationChecks.map { it.take(500) }.take(30)
+            )
+            record.errorMessage?.takeIf { it.isNotBlank() }?.let {
+                payload["errorMessage"] = it.take(1000)
+            }
+            docRef.set(payload).await()
+            Result.success(eid)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
     companion object {
         const val DELETE_BATCH_LIMIT = 450
         val PROJECT_SUBCOLLECTIONS = listOf(
@@ -3614,7 +3682,7 @@ open class ResearchRepository(
             "footnotes",
             "supervisor_notes",
             "university_guides",
-            // ai_logs is intentionally append-only (Prompt 9)
+            // ai_logs and exports are intentionally append-only (Prompts 9 & 10)
             "retrieval_sessions",
             "legal_analyses",
             "islamic_analyses",
