@@ -5,16 +5,18 @@ import android.content.Context
 object AIEngineFactory {
     fun createService(context: Context, configManager: AIConfigManager? = null): RasheedAiService {
         val manager = configManager ?: AIConfigManager(context)
-        return if (manager.provider.equals("REST", ignoreCase = true)) {
-            val keys = manager.getApiKeys()
-            if (keys.isNotEmpty()) {
-                RestRasheedAiService(manager)
-            } else {
-                // Fallback to Firebase if REST provider selected but no keys configured
-                FirebaseRasheedAiService()
+        return when (manager.providerEnum) {
+            AiProvider.LOCAL -> LocalRasheedAiService(context.applicationContext ?: context)
+            AiProvider.REST -> {
+                val keys = manager.getApiKeys()
+                if (keys.isNotEmpty()) {
+                    RestRasheedAiService(manager)
+                } else {
+                    // Fallback to Firebase if REST provider selected but no keys configured
+                    FirebaseRasheedAiService()
+                }
             }
-        } else {
-            FirebaseRasheedAiService()
+            AiProvider.FIREBASE -> FirebaseRasheedAiService()
         }
     }
 }

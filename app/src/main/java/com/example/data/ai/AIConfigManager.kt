@@ -6,6 +6,18 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import org.json.JSONArray
 
+enum class AiProvider(val code: String) {
+    FIREBASE("FIREBASE"),
+    REST("REST"),
+    LOCAL("LOCAL");
+
+    companion object {
+        fun fromCode(code: String?): AiProvider {
+            return entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: FIREBASE
+        }
+    }
+}
+
 class AIConfigManager internal constructor(
     private val sharedPreferences: SharedPreferences
 ) {
@@ -14,6 +26,12 @@ class AIConfigManager internal constructor(
     var provider: String
         get() = sharedPreferences.getString(KEY_PROVIDER, PROVIDER_FIREBASE) ?: PROVIDER_FIREBASE
         set(value) = sharedPreferences.edit().putString(KEY_PROVIDER, value).apply()
+
+    val providerEnum: AiProvider
+        get() = AiProvider.fromCode(provider)
+
+    val bundledLocalModelAssetPath: String
+        get() = LOCAL_MODEL_ASSET_PATH
 
     var model: String
         get() = sharedPreferences.getString(KEY_MODEL, DEFAULT_MODEL) ?: DEFAULT_MODEL
@@ -73,6 +91,8 @@ class AIConfigManager internal constructor(
         const val PREFS_FILE_NAME = "ai_secure_prefs"
         const val PROVIDER_FIREBASE = "FIREBASE"
         const val PROVIDER_REST = "REST"
+        const val PROVIDER_LOCAL = "LOCAL"
+        const val LOCAL_MODEL_ASSET_PATH = "models/model.gguf"
         const val DEFAULT_MODEL = "gemini-3.8-flash-lite"
 
         private const val KEY_PROVIDER = "ai_provider"

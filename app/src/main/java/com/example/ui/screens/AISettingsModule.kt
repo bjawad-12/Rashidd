@@ -21,9 +21,11 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.VpnKey
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -74,8 +76,9 @@ private data class ProviderOption(val code: String, val labelAr: String)
 private data class ModelOption(val id: String, val labelAr: String)
 
 private val PROVIDER_OPTIONS = listOf(
-    ProviderOption("FIREBASE", "Firebase AI Logic (افتراضي)"),
-    ProviderOption("REST", "Google AI Studio (مباشر - REST API)")
+    ProviderOption(AIConfigManager.PROVIDER_FIREBASE, "Firebase AI Logic (افتراضي)"),
+    ProviderOption(AIConfigManager.PROVIDER_REST, "Google AI Studio (مباشر - REST API)"),
+    ProviderOption(AIConfigManager.PROVIDER_LOCAL, "Local Model (Bundled Qwen)")
 )
 
 private val MODEL_OPTIONS = listOf(
@@ -186,6 +189,7 @@ fun AISettingsModule(
                                     onClick = {
                                         provider = option.code
                                         providerMenuExpanded = false
+                                        testStatusMessage = null
                                         savedMessage = null
                                     },
                                     modifier = Modifier.testTag("option_provider_${option.code.lowercase()}")
@@ -196,7 +200,70 @@ fun AISettingsModule(
                 }
             }
 
-            if (provider.equals("REST", ignoreCase = true)) {
+            if (provider.equals(AIConfigManager.PROVIDER_LOCAL, ignoreCase = true)) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                        ),
+                        modifier = Modifier
+                            .widthIn(max = 720.dp)
+                            .fillMaxWidth()
+                            .testTag("local_model_info_card")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Memory,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "سيتم استخدام النموذج المحلي المضمن في مجلد الأصول (assets/models/model.gguf).",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+
+                item {
+                    Surface(
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier
+                            .widthIn(max = 720.dp)
+                            .fillMaxWidth()
+                            .testTag("local_model_warning_box")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Warning,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onTertiaryContainer
+                            )
+                            Text(
+                                text = "تنبيه: تشغيل النماذج المحلية يتطلب ذاكرة عالية وقد يكون أبطأ.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (provider.equals(AIConfigManager.PROVIDER_REST, ignoreCase = true)) {
                 item {
                     Column(
                         modifier = Modifier
