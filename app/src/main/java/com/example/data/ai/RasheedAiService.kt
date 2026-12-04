@@ -306,6 +306,7 @@ class FirebaseRasheedAiService internal constructor(
     private val urlContextInvoker: (suspend (String) -> String?)? = null,
     private val requestTimeoutMs: Long = REQUEST_TIMEOUT_MS,
     private val retryBackoffMs: List<Long> = RETRY_BACKOFF_MS,
+    private val externalSearchRetryBackoffMs: List<Long> = EXTERNAL_SEARCH_RETRY_BACKOFF_MS,
     private val delayFn: suspend (Long) -> Unit = { delay(it) }
 ) : RasheedAiService {
 
@@ -328,6 +329,7 @@ class FirebaseRasheedAiService internal constructor(
         urlContextInvoker = null,
         requestTimeoutMs = REQUEST_TIMEOUT_MS,
         retryBackoffMs = RETRY_BACKOFF_MS,
+        externalSearchRetryBackoffMs = EXTERNAL_SEARCH_RETRY_BACKOFF_MS,
         delayFn = { delay(it) }
     )
 
@@ -2855,7 +2857,10 @@ class FirebaseRasheedAiService internal constructor(
             3. لا تخترع روابط غير موجودة في نتائج البحث. إذا لم تجد نتائج ضمن النطاقات المسموحة أرجع [].
         """.trimIndent()
 
-        return executeWithResilience(tag = "External search (${tab.name})") {
+        val searchResult = executeWithResilience(
+            tag = "External search (${tab.name})",
+            backoffSchedule = externalSearchRetryBackoffMs
+        ) {
             if (externalSearchInvoker != null) {
                 val raw = externalSearchInvoker.invoke(prompt)
                     ?: throw IllegalStateException("أعاد محرك البحث الخارجي استجابة فارغة.")
@@ -2889,6 +2894,17 @@ class FirebaseRasheedAiService internal constructor(
                     }.distinctBy { it.directUrl }
                 }
             }
+        }
+        return searchResult.recoverCatching { err ->
+            val aiEx = err as? RasheedAiException
+            if (aiEx != null && (aiEx.category == AiErrorCategory.TRANSIENT_OVERLOAD || aiEx.category == AiErrorCategory.QUOTA_EXCEEDED)) {
+                throw RasheedAiException(
+                    category = aiEx.category,
+                    userMessage = MSG_GOOGLE_SEARCH_BUSY,
+                    cause = aiEx
+                )
+            }
+            throw err
         }
     }
 
@@ -3115,10 +3131,11 @@ class FirebaseRasheedAiService internal constructor(
 
     private suspend fun <T> executeWithResilience(
         tag: String,
+        backoffSchedule: List<Long> = retryBackoffMs,
         block: suspend () -> T
     ): Result<T> {
         var lastError: Throwable? = null
-        val maxAttempts = retryBackoffMs.size + 1
+        val maxAttempts = backoffSchedule.size + 1
 
         for (attempt in 0 until maxAttempts) {
             try {
@@ -3141,8 +3158,8 @@ class FirebaseRasheedAiService internal constructor(
                 Log.w(TAG, "$tag hit transient overload (attempt ${attempt + 1}/$maxAttempts)", e)
             }
 
-            if (attempt < retryBackoffMs.size) {
-                delayFn(retryBackoffMs[attempt])
+            if (attempt < backoffSchedule.size) {
+                delayFn(backoffSchedule[attempt])
             }
         }
 
@@ -3168,7 +3185,9 @@ class FirebaseRasheedAiService internal constructor(
         const val INSUFFICIENT_EVIDENCE_MESSAGE = "لم أعثر على دليل كافٍ في المصادر المتاحة."
         const val REQUEST_TIMEOUT_MS = 20_000L
         val RETRY_BACKOFF_MS = listOf(2_000L, 5_000L)
+        val EXTERNAL_SEARCH_RETRY_BACKOFF_MS = listOf(3_000L, 7_000L)
         const val MSG_TRANSIENT_OVERLOAD = "الخدمة مشغولة مؤقتاً، جرّب بعد قليل"
+        const val MSG_GOOGLE_SEARCH_BUSY = "خوادم البحث في جوجل مشغولة حالياً. يرجى المحاولة بعد بضع دقائق."
         const val MSG_NETWORK_FAILURE = "تعذّر الاتصال"
 
         private val HTTP_5XX_REGEX = Regex("""\b5\d{2}\b""")

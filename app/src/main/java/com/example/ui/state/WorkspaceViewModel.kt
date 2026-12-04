@@ -15,6 +15,7 @@ import com.example.data.ai.ProblematicReviewResult
 import com.example.data.ai.RagAnalysisResult
 import com.example.data.ai.RasheedAiException
 import com.example.data.ai.RasheedAiService
+import com.example.data.ai.RestRasheedAiService
 import com.example.data.guides.GuideDocumentProcessor
 import com.example.data.guides.LocalGuideStorage
 import com.example.data.guides.StoredGuideFile
@@ -2379,7 +2380,8 @@ class WorkspaceViewModel(
                     projectId = projectId,
                     source = source,
                     pages = pages,
-                    projectDiscipline = discipline
+                    projectDiscipline = discipline,
+                    embeddingGenerator = buildEmbeddingGeneratorOrNull()
                 ).onSuccess { count ->
                     _message.value = "تمت فهرسة $count مقطعاً من المصدر وحفظ النسخ السابقة في السجل التاريخي."
                 }.onFailure { err ->
@@ -2404,6 +2406,7 @@ class WorkspaceViewModel(
             _isIndexingPassages.value = true
             var totalPassages = 0
             var failedCount = 0
+            val embGen = buildEmbeddingGeneratorOrNull()
             try {
                 for (src in sources) {
                     val sid = src.resolvedSourceId()
@@ -2420,7 +2423,8 @@ class WorkspaceViewModel(
                         projectId = projectId,
                         source = src,
                         pages = pages,
-                        projectDiscipline = project.disciplineEnum()
+                        projectDiscipline = project.disciplineEnum(),
+                        embeddingGenerator = embGen
                     ).onSuccess { count ->
                         totalPassages += count
                     }.onFailure {
@@ -2491,26 +2495,73 @@ class WorkspaceViewModel(
                         )
                     }
                     SearchBackend.SEMANTIC -> {
-                        aiService.generateTextEmbedding(cleanQuery)
-                            .onSuccess { queryVec ->
-                                _searchHits.value = ResearchPassageEngine.searchSemanticWithVector(
-                                    queryVector = queryVec,
-                                    passages = basePassages,
-                                    filter = filter
-                                )
-                            }
-                            .onFailure { err ->
-                                _searchHits.value = emptyList()
-                                _error.value = (err as? RasheedAiException)?.userMessage
-                                    ?: err.localizedMessage
-                                    ?: "البحث الدلالي يتطلب إعدادات Firebase الحقيقية."
-                            }
+                        _searchHits.value = executeSemanticSearchWithFallback(
+                            cleanQuery = cleanQuery,
+                            basePassages = basePassages,
+                            filter = filter,
+                            limit = 20
+                        )
                     }
                 }
             } finally {
                 _isSearchingPassages.value = false
             }
         }
+    }
+
+    private fun buildEmbeddingGeneratorOrNull(): (suspend (String) -> List<Double>?)? {
+        return if (aiService is RestRasheedAiService) {
+            { text -> aiService.generateTextEmbedding(text).getOrNull() }
+        } else {
+            null
+        }
+    }
+
+    private suspend fun executeSemanticSearchWithFallback(
+        cleanQuery: String,
+        basePassages: List<SourcePassage>,
+        filter: RetrievalFilter = RetrievalFilter(),
+        limit: Int = 20
+    ): List<PassageSearchHit> {
+        val embeddingResult = aiService.generateTextEmbedding(cleanQuery)
+        if (embeddingResult.isSuccess) {
+            val queryVec = embeddingResult.getOrThrow()
+            val hasCachedEmbeddings = basePassages.any { it.embeddingVector.isNotEmpty() }
+            if (basePassages.isEmpty() || hasCachedEmbeddings) {
+                return ResearchPassageEngine.searchSemanticWithVector(
+                    queryVector = queryVec,
+                    passages = basePassages,
+                    filter = filter,
+                    limit = limit
+                )
+            }
+            if (aiService is RestRasheedAiService) {
+                _message.value = RestRasheedAiService.SEMANTIC_REST_FALLBACK_MESSAGE
+                return ResearchPassageEngine.searchByKeywords(
+                    query = cleanQuery,
+                    passages = basePassages,
+                    filter = filter,
+                    limit = limit
+                )
+            }
+            return emptyList()
+        }
+
+        if (aiService is RestRasheedAiService) {
+            _message.value = RestRasheedAiService.SEMANTIC_REST_FALLBACK_MESSAGE
+            return ResearchPassageEngine.searchByKeywords(
+                query = cleanQuery,
+                passages = basePassages,
+                filter = filter,
+                limit = limit
+            )
+        }
+
+        val err = embeddingResult.exceptionOrNull()
+        _error.value = (err as? RasheedAiException)?.userMessage
+            ?: err?.localizedMessage
+            ?: "البحث الدلالي يتطلب إعدادات Firebase الحقيقية."
+        return emptyList()
     }
 
     fun acceptPassageForEvidence(passageId: String) {
@@ -2729,19 +2780,11 @@ class WorkspaceViewModel(
                         limit = 60
                     )
                     SearchBackend.SEMANTIC -> {
-                        val emb = aiService.generateTextEmbedding(cleanQuery)
-                        if (emb.isSuccess) {
-                            ResearchPassageEngine.searchSemanticWithVector(
-                                queryVector = emb.getOrThrow(),
-                                passages = basePassages,
-                                limit = 60
-                            )
-                        } else {
-                            _error.value = (emb.exceptionOrNull() as? RasheedAiException)?.userMessage
-                                ?: emb.exceptionOrNull()?.localizedMessage
-                                ?: "البحث الدلالي يتطلب إعدادات Firebase الحقيقية."
-                            emptyList()
-                        }
+                        executeSemanticSearchWithFallback(
+                            cleanQuery = cleanQuery,
+                            basePassages = basePassages,
+                            limit = 60
+                        )
                     }
                 }
 
@@ -2964,19 +3007,11 @@ class WorkspaceViewModel(
                         limit = 60
                     )
                     SearchBackend.SEMANTIC -> {
-                        val emb = aiService.generateTextEmbedding(cleanQuery)
-                        if (emb.isSuccess) {
-                            ResearchPassageEngine.searchSemanticWithVector(
-                                queryVector = emb.getOrThrow(),
-                                passages = basePassages,
-                                limit = 60
-                            )
-                        } else {
-                            _error.value = (emb.exceptionOrNull() as? RasheedAiException)?.userMessage
-                                ?: emb.exceptionOrNull()?.localizedMessage
-                                ?: "البحث الدلالي يتطلب إعدادات Firebase الحقيقية."
-                            emptyList()
-                        }
+                        executeSemanticSearchWithFallback(
+                            cleanQuery = cleanQuery,
+                            basePassages = basePassages,
+                            limit = 60
+                        )
                     }
                 }
 
