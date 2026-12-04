@@ -23,7 +23,16 @@ import com.example.domain.model.ResearchLanguage
 import com.example.domain.model.ResearchProject
 import com.example.ui.screens.AISettingsModule
 import com.example.ui.theme.RasheedTheme
+import io.github.fadizg.kmpai.catalog.Qwen
+import io.github.fadizg.kmpai.llm.Backend
+import io.github.fadizg.kmpai.llm.LlmEngine
+import io.github.fadizg.kmpai.llm.ModelInfo
+import io.github.fadizg.kmpai.llm.SamplingParams
+import io.github.fadizg.kmpai.llm.Token
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -80,6 +89,20 @@ class Prompt15LocalAiAcceptanceTest {
         if (prefsFile.exists()) {
             prefsFile.delete()
         }
+        val modelFile = File(context.filesDir, "models/model.gguf")
+        if (modelFile.exists()) {
+            modelFile.delete()
+        }
+        LocalRasheedAiService.closeCachedEngine()
+    }
+
+    @After
+    fun tearDown() {
+        val modelFile = File(context.filesDir, "models/model.gguf")
+        if (modelFile.exists()) {
+            modelFile.delete()
+        }
+        LocalRasheedAiService.closeCachedEngine()
     }
 
     @Test
@@ -115,8 +138,7 @@ class Prompt15LocalAiAcceptanceTest {
         assertTrue(problematicResult.isFailure)
         val problematicEx = problematicResult.exceptionOrNull() as RasheedAiException
         assertEquals(AiErrorCategory.OTHER, problematicEx.category)
-        assertTrue(problematicEx.userMessage.contains("models/model.gguf"))
-        assertTrue(problematicEx.userMessage.contains("Llama.cpp"))
+        assertEquals(LocalRasheedAiService.MISSING_MODEL_MESSAGE, problematicEx.userMessage)
 
         val paragraphResult = service.reviewParagraph(
             project = sampleProject,
@@ -127,8 +149,99 @@ class Prompt15LocalAiAcceptanceTest {
         assertTrue(paragraphResult.isFailure)
         val paragraphEx = paragraphResult.exceptionOrNull() as RasheedAiException
         assertEquals(AiErrorCategory.OTHER, paragraphEx.category)
-        assertTrue(paragraphEx.userMessage.contains("Llama.cpp"))
+        assertEquals(LocalRasheedAiService.MISSING_MODEL_MESSAGE, paragraphEx.userMessage)
     }
+
+    @Test
+    fun `LocalRasheedAiService reuses copied filesDir model, formats Qwen ChatML prompt, and parses inference output`() =
+        runBlocking {
+            val copiedModelFile = File(context.filesDir, "models/model.gguf").apply {
+                parentFile?.mkdirs()
+                writeBytes(byteArrayOf(0x47, 0x47, 0x55, 0x46)) // "GGUF" header bytes
+            }
+
+            var capturedModelPath: String? = null
+            val capturedPrompts = mutableListOf<String>()
+            var capturedParams: SamplingParams? = null
+
+            val fakeEngine = object : LlmEngine {
+                override val info: ModelInfo = ModelInfo(
+                    name = "Qwen2.5-3B-Instruct",
+                    contextSize = 2048,
+                    backend = Backend.CPU
+                )
+
+                override fun generate(prompt: String, params: SamplingParams): Flow<Token> =
+                    flowOf(Token(""))
+
+                override suspend fun complete(prompt: String, params: SamplingParams): String {
+                    capturedPrompts.add(prompt)
+                    capturedParams = params
+                    return if (prompt.contains("راجع الفقرة")) {
+                        """
+                        ```json
+                        {
+                          "suggestedText": "صياغة محلية منقحة للمبحث.",
+                          "rationale": "تعزيز التماسك اللغوي.",
+                          "verificationNotice": "قرار الباحث أولاً."
+                        }
+                        ```
+                        """.trimIndent()
+                    } else {
+                        """
+                        {
+                          "alignmentAssessment": "اتساق محلي ممتاز",
+                          "methodologyFit": "المنهج الاستقرائي مناسب",
+                          "keyRisksOrGaps": ["تحديد النطاق المذهبي"],
+                          "suggestedRefinements": "تفريع الإشكالية",
+                          "verificationNotice": "يتحمل الباحث المسؤولية"
+                        }
+                        """.trimIndent()
+                    }
+                }
+
+                override fun tokenize(text: String): IntArray = intArrayOf(1, 2, 3)
+
+                override fun embed(text: String): FloatArray = floatArrayOf(0.25f, -0.5f, 0.75f)
+
+                override fun close() = Unit
+            }
+
+            val service = LocalRasheedAiService(
+                context = context,
+                engineLoader = { file ->
+                    capturedModelPath = file.absolutePath
+                    fakeEngine
+                }
+            )
+
+            val resolvedFile = service.ensureModelFileCopied()
+            assertEquals(copiedModelFile.absolutePath, resolvedFile.absolutePath)
+
+            val problematic = service.reviewProblematic(sampleProject)
+            assertTrue("Expected success with injected fake LlmEngine", problematic.isSuccess)
+            assertEquals(copiedModelFile.absolutePath, capturedModelPath)
+            assertEquals("اتساق محلي ممتاز", problematic.getOrThrow().alignmentAssessment)
+
+            val paragraph = service.reviewParagraph(
+                project = sampleProject,
+                sectionTitle = "المبحث الأول",
+                originalParagraph = "فقرة أولية",
+                mode = AiAssistanceMode.EDITORIAL_ASSIST
+            )
+            assertTrue(paragraph.isSuccess)
+            assertEquals("صياغة محلية منقحة للمبحث.", paragraph.getOrThrow().suggestedText)
+
+            assertEquals(2, capturedPrompts.size)
+            assertTrue(capturedPrompts.first().contains("<|im_start|>system"))
+            assertTrue(capturedPrompts.first().contains("<|im_start|>user"))
+            assertTrue(capturedPrompts.first().contains("<|im_start|>assistant"))
+            assertEquals(Qwen.template.stopSequences(), capturedParams?.stop)
+
+            val emb = service.generateTextEmbedding("نص للبحث الدلالي")
+            assertTrue(emb.isSuccess)
+            assertEquals(listOf(0.25, -0.5, 0.75), emb.getOrThrow())
+        }
 
     @Test
     fun `AISettingsModule shows Local Model option, asset info, warning, and hides REST key inputs`() {
