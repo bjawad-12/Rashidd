@@ -210,11 +210,13 @@ fun WorkspaceShell(
     val activeGuideCitationRules by viewModel.activeGuideCitationRules.collectAsStateWithLifecycle()
     val selectedSectionId by viewModel.selectedSectionId.collectAsStateWithLifecycle()
     val unsavedSectionDrafts by viewModel.unsavedSectionDrafts.collectAsStateWithLifecycle()
+    val sectionCursorOffsets by viewModel.sectionCursorOffsets.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
     val problematicReviewState by viewModel.problematicReviewState.collectAsStateWithLifecycle()
     val paragraphReviewState by viewModel.paragraphReviewState.collectAsStateWithLifecycle()
+    val exploratoryDraftState by viewModel.exploratoryDraftState.collectAsStateWithLifecycle()
     val projectPassagesState by viewModel.projectPassagesState.collectAsStateWithLifecycle()
     val retrievalSessionsState by viewModel.retrievalSessionsState.collectAsStateWithLifecycle()
     val retrievalFilter by viewModel.retrievalFilter.collectAsStateWithLifecycle()
@@ -768,7 +770,15 @@ fun WorkspaceShell(
                                              onUpdateFootnote = viewModel::updateFootnote,
                                              onDeleteFootnote = viewModel::deleteFootnoteFromSection,
                                              onOpenFootnotesModule = { currentModule = WorkspaceModule.FOOTNOTES },
-                                             onOpenAiSettings = onOpenAiSettings
+                                             onOpenAiSettings = onOpenAiSettings,
+                                             cursorOffsets = sectionCursorOffsets,
+                                             onUpdateCursorOffset = viewModel::updateSectionCursorOffset,
+                                             exploratoryDraftState = exploratoryDraftState,
+                                             onGenerateExploratoryDraft = { sec, prompt ->
+                                                 viewModel.generateExploratoryAcademicDraft(loadedProject, sec, prompt)
+                                             },
+                                             onClearExploratoryDraft = viewModel::clearExploratoryDraft,
+                                             onNotifyExploratoryDraftInserted = viewModel::notifyExploratoryDraftInserted
                                          )
 
                                         WorkspaceModule.FOOTNOTES -> FootnotesAndCitationsModule(
@@ -853,6 +863,41 @@ fun WorkspaceShell(
                                                     ExternalSearchTab.ISLAMIC -> WorkspaceModule.ISLAMIC_RESEARCH
                                                     ExternalSearchTab.LEGAL -> WorkspaceModule.TUNISIAN_LAW
                                                 }
+                                            },
+                                            onInsertCandidateToManuscript = { candidate, _ ->
+                                                val quote = candidate.snippet.trim().ifBlank { candidate.title.trim() }
+                                                val matchedSource = (islamicEngineExternalSources + legalEngineExternalSources + sourceRecords)
+                                                    .firstOrNull { it.sourceUrl == candidate.directUrl }
+                                                if (matchedSource != null) {
+                                                    viewModel.insertQuoteWithFootnoteIntoManuscript(
+                                                        quoteText = quote,
+                                                        sourceId = matchedSource.resolvedSourceId(),
+                                                        citedPage = matchedSource.manualExcerptPage ?: 1L,
+                                                        footnoteText = candidate.citation.ifBlank { candidate.title },
+                                                        onNavigateToEditor = { currentModule = WorkspaceModule.EDITOR }
+                                                    )
+                                                } else {
+                                                    viewModel.insertQuoteWithFootnoteIntoManuscript(
+                                                        quoteText = quote,
+                                                        sourceId = null,
+                                                        citedPage = 1L,
+                                                        footnoteText = candidate.citation.ifBlank { candidate.title },
+                                                        manualSourceEntry = "${candidate.title} (${candidate.directUrl})",
+                                                        isManualUnverified = true,
+                                                        onNavigateToEditor = { currentModule = WorkspaceModule.EDITOR }
+                                                    )
+                                                }
+                                            },
+                                            onInsertSavedSourceToManuscript = { saved ->
+                                                val quote = saved.manualExcerpt?.trim()?.take(450)?.ifBlank { saved.title }
+                                                    ?: saved.title
+                                                viewModel.insertQuoteWithFootnoteIntoManuscript(
+                                                    quoteText = quote,
+                                                    sourceId = saved.resolvedSourceId(),
+                                                    citedPage = saved.manualExcerptPage ?: 1L,
+                                                    footnoteText = saved.title,
+                                                    onNavigateToEditor = { currentModule = WorkspaceModule.EDITOR }
+                                                )
                                             }
                                         )
 
@@ -879,6 +924,25 @@ fun WorkspaceShell(
                                             onClearPassageDecision = viewModel::clearPassageDecision,
                                             onRunGroundedAnalysis = { q ->
                                                 viewModel.runEvidenceGroundedAnalysis(loadedProject, q)
+                                            },
+                                            onInsertPassageToManuscript = { hit ->
+                                                val p = hit.passage
+                                                viewModel.insertQuoteWithFootnoteIntoManuscript(
+                                                    quoteText = p.text,
+                                                    sourceId = p.sourceId.takeIf { it.isNotBlank() },
+                                                    citedPage = p.pageNumber.takeIf { it > 0L },
+                                                    footnoteText = p.sectionHeading?.takeIf { it.isNotBlank() } ?: p.documentTitle,
+                                                    onNavigateToEditor = { currentModule = WorkspaceModule.EDITOR }
+                                                )
+                                            },
+                                            onInsertQuotationToManuscript = { q ->
+                                                viewModel.insertQuoteWithFootnoteIntoManuscript(
+                                                    quoteText = q.excerpt,
+                                                    sourceId = q.sourceId.takeIf { it.isNotBlank() },
+                                                    citedPage = q.pageNumber.takeIf { it > 0L },
+                                                    footnoteText = q.documentTitle,
+                                                    onNavigateToEditor = { currentModule = WorkspaceModule.EDITOR }
+                                                )
                                             }
                                         )
 

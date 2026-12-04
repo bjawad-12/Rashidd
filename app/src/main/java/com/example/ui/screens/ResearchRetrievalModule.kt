@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.ManageSearch
 import androidx.compose.material.icons.filled.Refresh
@@ -59,6 +60,7 @@ import com.example.domain.model.PassageSearchHit
 import com.example.domain.model.ResearchDomain
 import com.example.domain.model.ResearchProject
 import com.example.domain.model.RetrievalFilter
+import com.example.domain.model.RetrievalQuotation
 import com.example.domain.model.RetrievalSession
 import com.example.domain.model.SearchBackend
 import com.example.domain.model.SourceCategory
@@ -92,7 +94,9 @@ fun ResearchRetrievalModule(
     onAcceptPassage: (String) -> Unit,
     onRejectPassage: (String) -> Unit,
     onClearPassageDecision: (String) -> Unit,
-    onRunGroundedAnalysis: (String) -> Unit
+    onRunGroundedAnalysis: (String) -> Unit,
+    onInsertPassageToManuscript: (PassageSearchHit) -> Unit = {},
+    onInsertQuotationToManuscript: (RetrievalQuotation) -> Unit = {}
 ) {
     var queryText by remember { mutableStateOf("") }
     var showFilters by remember { mutableStateOf(false) }
@@ -552,9 +556,9 @@ fun ResearchRetrievalModule(
                             style = MaterialTheme.typography.bodyMedium
                         )
 
-                        Row(
+                        FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             if (isExplicitAccepted) {
                                 Button(
@@ -594,6 +598,15 @@ fun ResearchRetrievalModule(
                                     Spacer(Modifier.width(4.dp))
                                     Text("ارفض")
                                 }
+                            }
+
+                            OutlinedButton(
+                                onClick = { onInsertPassageToManuscript(hit) },
+                                modifier = Modifier.testTag("insert_passage_to_manuscript_$pid")
+                            ) {
+                                Icon(Icons.Default.FormatQuote, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("إدراج في المتن")
                             }
                         }
                     }
@@ -726,17 +739,27 @@ fun ResearchRetrievalModule(
                                         shape = MaterialTheme.shapes.small,
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Column(modifier = Modifier.padding(10.dp)) {
+                                        Column(
+                                            modifier = Modifier.padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
                                             Text(
                                                 text = "«${q.excerpt}»",
                                                 style = MaterialTheme.typography.bodyMedium
                                             )
-                                            Spacer(Modifier.height(4.dp))
                                             Text(
                                                 text = "المصدر: ${q.documentTitle} — ص ${q.pageNumber} [${q.passageId.take(12)}]",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
+                                            OutlinedButton(
+                                                onClick = { onInsertQuotationToManuscript(q) },
+                                                modifier = Modifier.testTag("insert_quote_to_manuscript_${q.passageId}")
+                                            ) {
+                                                Icon(Icons.Default.FormatQuote, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("إدراج في المتن")
+                                            }
                                         }
                                     }
                                 }

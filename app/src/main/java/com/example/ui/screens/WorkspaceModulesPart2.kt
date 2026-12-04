@@ -30,8 +30,10 @@ import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.TravelExplore
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -64,6 +66,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import com.example.data.ai.AiErrorCategory
+import com.example.data.ai.ExploratoryDraftResult
 import com.example.data.ai.ParagraphSuggestionResult
 import com.example.domain.model.AiAssistanceMode
 import com.example.domain.model.AiInterventionLog
@@ -140,24 +143,34 @@ fun ManuscriptEditorModule(
         onTextUpdated: (String) -> Unit
     ) -> Unit = { _, _, _, _ -> },
     onOpenFootnotesModule: () -> Unit = {},
-    onOpenAiSettings: () -> Unit = {}
+    onOpenAiSettings: () -> Unit = {},
+    cursorOffsets: Map<String, Int> = emptyMap(),
+    onUpdateCursorOffset: (String, Int) -> Unit = { _, _ -> },
+    exploratoryDraftState: AiActionState<ExploratoryDraftResult> = AiActionState.Idle,
+    onGenerateExploratoryDraft: (DocumentSection, String) -> Unit = { _, _ -> },
+    onClearExploratoryDraft: () -> Unit = {},
+    onNotifyExploratoryDraftInserted: () -> Unit = {}
 ) {
     val activeSection = sections.firstOrNull { it.id == selectedSectionId } ?: sections.firstOrNull()
     var newSectionTitle by remember { mutableStateOf("") }
     val draftText = activeSection?.let { unsavedDrafts[it.id] ?: it.content }.orEmpty()
+    val savedCursor = activeSection?.id?.let { cursorOffsets[it] }
     var editorValue by remember(activeSection?.id) {
-        mutableStateOf(TextFieldValue(text = draftText, selection = TextRange(draftText.length)))
+        val initialCursor = (savedCursor ?: draftText.length).coerceIn(0, draftText.length)
+        mutableStateOf(TextFieldValue(text = draftText, selection = TextRange(initialCursor)))
     }
-    LaunchedEffect(activeSection?.id, draftText) {
+    LaunchedEffect(activeSection?.id, draftText, savedCursor) {
         if (editorValue.text != draftText) {
-            val safeCursor = editorValue.selection.start.coerceIn(0, draftText.length)
-            editorValue = TextFieldValue(text = draftText, selection = TextRange(safeCursor))
+            val targetCursor = (savedCursor ?: editorValue.selection.start).coerceIn(0, draftText.length)
+            editorValue = TextFieldValue(text = draftText, selection = TextRange(targetCursor))
         }
     }
 
     var changeReason by remember { mutableStateOf("تحرير وتنقيح المتن") }
     var selectedAiMode by remember { mutableStateOf(AiAssistanceMode.RESEARCHER_ASSIST) }
     var showInsertFootnoteDialog by remember { mutableStateOf(false) }
+    var showExploratoryDraftDialog by remember { mutableStateOf(false) }
+    var exploratoryPromptInput by remember(activeSection?.id) { mutableStateOf("") }
     var activeEditingFootnote by remember { mutableStateOf<FootnoteRecord?>(null) }
 
     val sourceById = remember(sources) { sources.associateBy { it.resolvedSourceId() } }
@@ -218,8 +231,60 @@ fun ManuscriptEditorModule(
         )
     }
 
+    if (showExploratoryDraftDialog && activeSection != null) {
+        AlertDialog(
+            onDismissRequest = { showExploratoryDraftDialog = false },
+            modifier = Modifier.testTag("exploratory_draft_dialog"),
+            title = {
+                Text("توليد مسودة استكشافية (بحث أكاديمي)")
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "أدخل الكلمات المفتاحية أو التوجيه المطلوب لمقطع «${activeSection.title}». سيعتمد المساعد على بحث جوجل الأكاديمي (Google Search Grounding) مع تضمين إحالات وروابط، دون حفظ تلقائي في المتن.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = exploratoryPromptInput,
+                        onValueChange = { exploratoryPromptInput = it },
+                        label = { Text("موضوع الفقرة أو الكلمات المفتاحية") },
+                        placeholder = { Text("مثال: القوة الملزمة للعقد في القانون المدني التونسي وموقف محكمة التعقيب") },
+                        minLines = 3,
+                        maxLines = 5,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("exploratory_draft_prompt_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showExploratoryDraftDialog = false
+                        onGenerateExploratoryDraft(activeSection, exploratoryPromptInput)
+                    },
+                    enabled = exploratoryPromptInput.isNotBlank() && exploratoryDraftState !is AiActionState.Loading,
+                    modifier = Modifier.testTag("confirm_exploratory_draft_button")
+                ) {
+                    Text("توليد المسودة")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showExploratoryDraftDialog = false },
+                    modifier = Modifier.testTag("cancel_exploratory_draft_button")
+                ) {
+                    Text("إلغاء")
+                }
+            }
+        )
+    }
+
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("manuscript_editor_screen"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -327,7 +392,11 @@ fun ManuscriptEditorModule(
                         OutlinedTextField(
                             value = editorValue,
                             onValueChange = { next ->
+                                val prevSelection = editorValue.selection
                                 editorValue = next
+                                if (next.selection != prevSelection || next.text != draftText) {
+                                    onUpdateCursorOffset(activeSection.id, next.selection.start)
+                                }
                                 if (next.text != draftText) {
                                     onUpdateDraft(activeSection.id, next.text)
                                 }
@@ -425,6 +494,162 @@ fun ManuscriptEditorModule(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text("طلب مقترح مراجعة (دون استبدال النص الأصلي)")
                             }
+                        }
+
+                        OutlinedButton(
+                            onClick = { showExploratoryDraftDialog = true },
+                            enabled = exploratoryDraftState !is AiActionState.Loading,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("generate_exploratory_draft_button")
+                        ) {
+                            if (exploratoryDraftState is AiActionState.Loading) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("جارٍ توليد مسودة استكشافية بالبحث الأكاديمي...")
+                            } else {
+                                Icon(Icons.Default.TravelExplore, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("توليد مسودة استكشافية (بحث أكاديمي)")
+                            }
+                        }
+
+                        when (exploratoryDraftState) {
+                            is AiActionState.Error -> {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    shape = MaterialTheme.shapes.small,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("exploratory_draft_error_box")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = exploratoryDraftState.message,
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                        if (exploratoryDraftState.category == AiErrorCategory.QUOTA_EXCEEDED) {
+                                            OutlinedButton(
+                                                onClick = onOpenAiSettings,
+                                                modifier = Modifier.testTag("exploratory_manage_api_keys_button")
+                                            ) {
+                                                Text("إدارة مفاتيح API")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            is AiActionState.Success -> {
+                                val draftResult = exploratoryDraftState.data
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    shape = MaterialTheme.shapes.medium,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("exploratory_draft_result_card")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.errorContainer,
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+                                            shape = MaterialTheme.shapes.small,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("exploratory_draft_warning_banner")
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(10.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Warning,
+                                                    contentDescription = "تنبيه",
+                                                    tint = MaterialTheme.colorScheme.error
+                                                )
+                                                Text(
+                                                    text = "هذه مسودة استكشافية من الذكاء الاصطناعي. يجب عليك مراجعتها وتوثيقها يدوياً.",
+                                                    color = MaterialTheme.colorScheme.error,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+
+                                        Text(
+                                            text = draftResult.draftText,
+                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                textDirection = TextDirection.ContentOrRtl
+                                            ),
+                                            modifier = Modifier.testTag("exploratory_draft_generated_text")
+                                        )
+
+                                        if (draftResult.citations.isNotEmpty()) {
+                                            HorizontalDivider()
+                                            Text(
+                                                text = "المصادر والروابط المرجعية (${draftResult.citations.size}):",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            draftResult.citations.forEach { citation ->
+                                                Text(
+                                                    text = "• ${citation.title}: ${citation.url}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                        }
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Button(
+                                                onClick = {
+                                                    val currentText = editorValue.text
+                                                    val safeCursor = editorValue.selection.start.coerceIn(0, currentText.length)
+                                                    val before = currentText.substring(0, safeCursor)
+                                                    val after = currentText.substring(safeCursor)
+                                                    val prefix = if (before.isNotEmpty() && !before.endsWith("\n")) "\n" else ""
+                                                    val suffix = if (after.isNotEmpty() && !after.startsWith("\n")) "\n" else ""
+                                                    val inserted = "$prefix${draftResult.draftText.trim()}"
+                                                    val updated = "$before$inserted$suffix$after"
+                                                    val newCursor = (before.length + inserted.length).coerceIn(0, updated.length)
+                                                    editorValue = TextFieldValue(
+                                                        text = updated,
+                                                        selection = TextRange(newCursor)
+                                                    )
+                                                    onUpdateDraft(activeSection.id, updated)
+                                                    onUpdateCursorOffset(activeSection.id, newCursor)
+                                                    onNotifyExploratoryDraftInserted()
+                                                },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("insert_exploratory_draft_button")
+                                            ) {
+                                                Text("إدراج في المحرر")
+                                            }
+                                            OutlinedButton(
+                                                onClick = onClearExploratoryDraft,
+                                                modifier = Modifier.testTag("dismiss_exploratory_draft_button")
+                                            ) {
+                                                Text("إغلاق")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            else -> Unit
                         }
 
                         when (paragraphReviewState) {

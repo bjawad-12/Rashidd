@@ -7,6 +7,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ai.AiErrorCategory
+import com.example.data.ai.ExploratoryDraftResult
 import com.example.data.ai.ExtractedSourceMetadata
 import com.example.data.ai.IslamicAnalysisResult
 import com.example.data.ai.LegalAnalysisResult
@@ -371,6 +372,9 @@ class WorkspaceViewModel(
     )
     val unsavedSectionDrafts: StateFlow<Map<String, String>> = _unsavedSectionDrafts.asStateFlow()
 
+    private val _sectionCursorOffsets = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val sectionCursorOffsets: StateFlow<Map<String, Int>> = _sectionCursorOffsets.asStateFlow()
+
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
@@ -389,6 +393,11 @@ class WorkspaceViewModel(
         MutableStateFlow<AiActionState<ParagraphSuggestionResult>>(AiActionState.Idle)
     val paragraphReviewState: StateFlow<AiActionState<ParagraphSuggestionResult>> =
         _paragraphReviewState.asStateFlow()
+
+    private val _exploratoryDraftState =
+        MutableStateFlow<AiActionState<ExploratoryDraftResult>>(AiActionState.Idle)
+    val exploratoryDraftState: StateFlow<AiActionState<ExploratoryDraftResult>> =
+        _exploratoryDraftState.asStateFlow()
 
     // --- Prompt 4: Passage Indexing, 3-Backend Retrieval & Evidence-Grounded RAG ---
 
@@ -794,11 +803,16 @@ class WorkspaceViewModel(
     fun selectSection(sectionId: String?) {
         _selectedSectionId.value = sectionId
         _paragraphReviewState.value = AiActionState.Idle
+        _exploratoryDraftState.value = AiActionState.Idle
     }
 
     fun updateSectionDraft(sectionId: String, content: String) {
         val updated = _unsavedSectionDrafts.value + (sectionId to content)
         persistUnsavedDrafts(updated)
+    }
+
+    fun updateSectionCursorOffset(sectionId: String, offset: Int) {
+        _sectionCursorOffsets.value = _sectionCursorOffsets.value + (sectionId to offset.coerceAtLeast(0))
     }
 
     private fun clearSectionDraftIfMatches(sectionId: String, savedContent: String? = null) {
@@ -1147,6 +1161,115 @@ class WorkspaceViewModel(
                     _error.value = it.localizedMessage ?: "تعذر حفظ سجل الهامش."
                 }
             _isBusy.value = false
+        }
+    }
+
+    fun insertQuoteWithFootnoteIntoManuscript(
+        quoteText: String,
+        sourceId: String? = null,
+        citedPage: Long? = null,
+        footnoteText: String = "",
+        manualSourceEntry: String? = null,
+        isManualUnverified: Boolean = false,
+        onNavigateToEditor: () -> Unit = {}
+    ) {
+        val cleanQuote = quoteText.trim()
+        if (cleanQuote.isEmpty()) {
+            _error.value = "لا يوجد نص قابل للإدراج في المتن."
+            return
+        }
+
+        val cleanSourceId = sourceId?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanManual = manualSourceEntry?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanNote = footnoteText.trim()
+        if (cleanSourceId == null && cleanManual == null && cleanNote.isEmpty()) {
+            _error.value = "لا يمكن إدراج اقتباس دون بيانات هامش أو مصدر."
+            return
+        }
+
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                val existingSections = (sectionsState.value as? UiState.Success)?.data
+                    ?: repository.observeSections(currentUserId, projectId).first()
+                val preferredId = _selectedSectionId.value
+                var targetSection = existingSections.firstOrNull { it.id == preferredId }
+                    ?: existingSections.firstOrNull()
+
+                if (targetSection == null) {
+                    val createdId = repository.createSection(
+                        userId = currentUserId,
+                        projectId = projectId,
+                        title = "المقطع الرئيسي",
+                        content = ""
+                    ).getOrElse { err ->
+                        _error.value = err.localizedMessage ?: "تعذّر إنشاء مقطع نصي لإدراج الاقتباس."
+                        return@launch
+                    }
+                    targetSection = DocumentSection(
+                        id = createdId,
+                        userId = currentUserId,
+                        projectId = projectId,
+                        title = "المقطع الرئيسي",
+                        content = ""
+                    )
+                }
+
+                _selectedSectionId.value = targetSection.id
+                val currentDraft = _unsavedSectionDrafts.value[targetSection.id] ?: targetSection.content
+                val rawCursor = _sectionCursorOffsets.value[targetSection.id] ?: currentDraft.length
+                val safeCursor = rawCursor.coerceIn(0, currentDraft.length)
+
+                val footnoteId = "fn_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+                val marker = FootnoteAnchorEngine.buildMarker(footnoteId)
+                val before = currentDraft.substring(0, safeCursor)
+                val after = currentDraft.substring(safeCursor)
+                val leadingSpace = if (before.isNotEmpty() && !before.last().isWhitespace()) " " else ""
+                val trailingSpace = if (after.isNotEmpty() && !after.first().isWhitespace()) " " else ""
+                val insertedWithMarker = "$leadingSpace$cleanQuote$marker"
+                val updatedDraft = "$before$insertedWithMarker$trailingSpace$after"
+                val newCursorOffset = (before.length + insertedWithMarker.length).coerceIn(0, updatedDraft.length)
+
+                // Update unsaved draft only — NEVER auto-save the manuscript without user confirmation.
+                updateSectionDraft(targetSection.id, updatedDraft)
+                updateSectionCursorOffset(targetSection.id, newCursorOffset)
+
+                val anchors = FootnoteAnchorEngine.parseAnchors(updatedDraft)
+                val insertedAnchor = anchors.firstOrNull { it.footnoteId == footnoteId }
+                val anchorPosition = FootnoteAnchorPosition(
+                    paragraphIndex = insertedAnchor?.paragraphIndex ?: 0L,
+                    charOffset = insertedAnchor?.charOffset ?: (before.length + leadingSpace.length + cleanQuote.length).toLong(),
+                    orderIndex = insertedAnchor?.orderIndex ?: 0L
+                )
+
+                val record = FootnoteRecord(
+                    id = footnoteId,
+                    footnoteId = footnoteId,
+                    userId = currentUserId,
+                    projectId = projectId,
+                    sectionId = targetSection.id,
+                    anchorPosition = anchorPosition,
+                    renumberVersion = 1L,
+                    footnoteText = cleanNote,
+                    sourceId = cleanSourceId,
+                    citedPage = citedPage?.takeIf { it > 0L },
+                    citationFormat = _selectedCitationStyle.value.name,
+                    manualSourceEntry = cleanManual,
+                    isManualUnverified = isManualUnverified && cleanSourceId == null
+                )
+
+                repository.createFootnote(currentUserId, projectId, record)
+                    .onSuccess {
+                        syncSectionFootnotesAfterContentChange(targetSection.id, updatedDraft)
+                        onNavigateToEditor()
+                        _message.value = "تم الإدراج في المتن بنجاح"
+                    }
+                    .onFailure { err ->
+                        _error.value = err.localizedMessage ?: "تعذر حفظ الهامش المربوط بالاقتباس."
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -2303,6 +2426,93 @@ class WorkspaceViewModel(
                         category = aiErr?.category
                     )
                 }
+        }
+    }
+
+    fun clearExploratoryDraft() {
+        _exploratoryDraftState.value = AiActionState.Idle
+    }
+
+    fun notifyExploratoryDraftInserted() {
+        _message.value = "تم إدراج المسودة الاستكشافية في المحرر (غير محفوظة حتى التأكيد)."
+    }
+
+    fun generateExploratoryAcademicDraft(
+        project: ResearchProject,
+        section: DocumentSection,
+        promptOrKeywords: String
+    ) {
+        val cleanPrompt = promptOrKeywords.trim()
+        if (cleanPrompt.isEmpty()) {
+            _exploratoryDraftState.value = AiActionState.Error("يرجى إدخال موضوع الفقرة أو الكلمات المفتاحية أولاً.")
+            return
+        }
+        viewModelScope.launch {
+            _exploratoryDraftState.value = AiActionState.Loading
+            aiService.generateExploratoryAcademicDraft(
+                project = project,
+                sectionTitle = section.title,
+                promptOrKeywords = cleanPrompt
+            ).onSuccess { result ->
+                val logResult = repository.logAiIntervention(
+                    userId = currentUserId,
+                    projectId = projectId,
+                    sectionId = section.id,
+                    mode = AiAssistanceMode.RESEARCHER_ASSIST,
+                    taskLabel = "مسودة استكشافية (بحث أكاديمي): ${section.title}",
+                    originalText = cleanPrompt,
+                    suggestedText = result.draftText,
+                    rationale = "توليد مسودة استكشافية مدعومة بالبحث الأكاديمي من الويب",
+                    decision = AiDecision.PENDING
+                )
+                val logId = logResult.getOrNull()
+                if (logId != null) {
+                    appendLocalAiLog(
+                        AiInterventionLog(
+                            id = logId,
+                            interventionId = logId,
+                            userId = currentUserId,
+                            projectId = projectId,
+                            sectionId = section.id,
+                            targetSectionId = section.id,
+                            assistanceMode = AiAssistanceMode.RESEARCHER_ASSIST.name,
+                            interventionType = AiInterventionType.RESEARCH_QUESTION_REVIEW.name,
+                            taskLabel = "مسودة استكشافية (بحث أكاديمي): ${section.title}",
+                            researcherInstruction = cleanPrompt,
+                            originalText = cleanPrompt,
+                            suggestedText = result.draftText,
+                            aiSuggestion = result.draftText,
+                            rationale = "مسودة استكشافية من الذكاء الاصطناعي بإحالات مضمنة",
+                            decision = AiDecision.PENDING.name,
+                            modelName = "gemini-3.8-flash",
+                            logged = true,
+                            timestamp = Timestamp.now()
+                        )
+                    )
+                }
+                val logWarning = logResult.exceptionOrNull()?.let { logErr ->
+                    "تم توليد المسودة الاستكشافية، لكن تعذر توثيقها في سجل تدخل الذكاء الاصطناعي (${logErr.localizedMessage ?: "خطأ في الحفظ"}): سجل التدخل غير مكتمل."
+                }
+                if (logWarning != null) {
+                    _error.value = logWarning
+                }
+                _exploratoryDraftState.value = AiActionState.Success(
+                    data = result,
+                    logId = logId,
+                    logWarning = logWarning
+                )
+            }.onFailure { err ->
+                val aiErr = err as? RasheedAiException
+                if (aiErr?.category == AiErrorCategory.QUOTA_EXCEEDED) {
+                    _error.value = aiErr.userMessage
+                }
+                _exploratoryDraftState.value = AiActionState.Error(
+                    message = aiErr?.userMessage
+                        ?: err.localizedMessage
+                        ?: "تعذر توليد المسودة الاستكشافية بالبحث الأكاديمي.",
+                    category = aiErr?.category
+                )
+            }
         }
     }
 

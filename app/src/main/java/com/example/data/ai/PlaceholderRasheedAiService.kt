@@ -442,6 +442,17 @@ class PlaceholderRasheedAiService : RasheedAiService {
         )
     )
 
+    override suspend fun generateExploratoryAcademicDraft(
+        project: ResearchProject,
+        sectionTitle: String,
+        promptOrKeywords: String
+    ): Result<ExploratoryDraftResult> = Result.failure(
+        RasheedAiException(
+            category = AiErrorCategory.OTHER,
+            userMessage = "توليد المسودة الاستكشافية بالبحث الأكاديمي (Google Search Grounding) يتطلب تفعيل Firebase أو مفتاح Gemini REST في الإعدادات."
+        )
+    )
+
     companion object {
         const val FIREBASE_REQUIRED_NOTICE =
             "تنبيه: ميزات الذكاء الاصطناعي (Gemini) تتطلب تفعيل Firebase. الرد المعروض هنا استرشادي تجريبي."

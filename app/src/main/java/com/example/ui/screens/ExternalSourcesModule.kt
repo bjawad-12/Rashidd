@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MenuBook
@@ -76,7 +77,9 @@ fun ExternalSourcesModule(
     onSearch: (ExternalSearchTab) -> Unit,
     onImportCandidate: (ExternalSourceCandidate, ExternalSearchTab) -> Unit,
     onDismissError: () -> Unit,
-    onOpenEngineModule: (ExternalSearchTab) -> Unit
+    onOpenEngineModule: (ExternalSearchTab) -> Unit,
+    onInsertCandidateToManuscript: (ExternalSourceCandidate, ExternalSearchTab) -> Unit = { _, _ -> },
+    onInsertSavedSourceToManuscript: (SourceRecord) -> Unit = {}
 ) {
     val activeQuery = when (selectedTab) {
         ExternalSearchTab.ISLAMIC -> islamicQuery
@@ -130,7 +133,9 @@ fun ExternalSourcesModule(
         }
 
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("external_sources_list"),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -402,30 +407,41 @@ fun ExternalSourcesModule(
 
                             HorizontalDivider()
 
-                            Row(
+                            if (isAlreadyImported) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Verified,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "تمت إضافته لمكتبة ${selectedTab.engineAffiliation.labelAr}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                if (isAlreadyImported) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Verified,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Text(
-                                            text = "تمت إضافته لمكتبة ${selectedTab.engineAffiliation.labelAr}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                } else {
-                                    Spacer(Modifier.width(1.dp))
+                                OutlinedButton(
+                                    onClick = { onInsertCandidateToManuscript(candidate, selectedTab) },
+                                    modifier = Modifier.testTag("insert_external_candidate_to_manuscript_${candidate.candidateId}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.FormatQuote,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("إدراج في المتن")
                                 }
 
                                 Button(
@@ -532,6 +548,18 @@ fun ExternalSourcesModule(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                            }
+                            OutlinedButton(
+                                onClick = { onInsertSavedSourceToManuscript(saved) },
+                                modifier = Modifier.testTag("insert_external_saved_to_manuscript_${saved.resolvedSourceId()}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.FormatQuote,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("إدراج في المتن")
                             }
                         }
                     }

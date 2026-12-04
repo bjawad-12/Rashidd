@@ -178,6 +178,18 @@ data class IslamicAnalysisResult(
     val heritageDisclaimer: String = ""
 )
 
+data class ExploratoryDraftCitation(
+    val title: String,
+    val url: String
+)
+
+data class ExploratoryDraftResult(
+    val sectionTitle: String,
+    val userPrompt: String,
+    val draftText: String,
+    val citations: List<ExploratoryDraftCitation> = emptyList()
+)
+
 interface RasheedAiService {
     suspend fun reviewProblematic(project: ResearchProject): Result<ProblematicReviewResult>
     suspend fun reviewParagraph(
@@ -285,6 +297,12 @@ interface RasheedAiService {
         directUrl: String,
         engine: EngineAffiliation = EngineAffiliation.ENGINE_NEUTRAL
     ): Result<ExternalUrlExtractionResult> = Result.failure(UnsupportedOperationException("External URL extraction is not configured."))
+
+    suspend fun generateExploratoryAcademicDraft(
+        project: ResearchProject,
+        sectionTitle: String,
+        promptOrKeywords: String
+    ): Result<ExploratoryDraftResult> = Result.failure(UnsupportedOperationException("Exploratory academic draft is not configured."))
 }
 
 class FirebaseRasheedAiService internal constructor(
@@ -304,6 +322,7 @@ class FirebaseRasheedAiService internal constructor(
     private val academicReviewInvoker: (suspend (String) -> String?)? = null,
     private val externalSearchInvoker: (suspend (String) -> String?)? = null,
     private val urlContextInvoker: (suspend (String) -> String?)? = null,
+    private val exploratoryDraftInvoker: (suspend (String) -> String?)? = null,
     private val requestTimeoutMs: Long = REQUEST_TIMEOUT_MS,
     private val retryBackoffMs: List<Long> = RETRY_BACKOFF_MS,
     private val externalSearchRetryBackoffMs: List<Long> = EXTERNAL_SEARCH_RETRY_BACKOFF_MS,
@@ -327,6 +346,7 @@ class FirebaseRasheedAiService internal constructor(
         academicReviewInvoker = null,
         externalSearchInvoker = null,
         urlContextInvoker = null,
+        exploratoryDraftInvoker = null,
         requestTimeoutMs = REQUEST_TIMEOUT_MS,
         retryBackoffMs = RETRY_BACKOFF_MS,
         externalSearchRetryBackoffMs = EXTERNAL_SEARCH_RETRY_BACKOFF_MS,
@@ -2809,6 +2829,19 @@ class FirebaseRasheedAiService internal constructor(
         )
     }
 
+    private val exploratoryDraftModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = MODEL_NAME,
+            generationConfig = generationConfig {
+                temperature = 0.25f
+            },
+            tools = listOf(Tool.googleSearch()),
+            systemInstruction = content {
+                text(RASHEED_SYSTEM_INSTRUCTION)
+            }
+        )
+    }
+
     private val urlContextModel by lazy {
         Firebase.ai.generativeModel(
             modelName = MODEL_NAME,
@@ -2896,6 +2929,74 @@ class FirebaseRasheedAiService internal constructor(
             }
         }
         return searchResult.recoverCatching { err ->
+            val aiEx = err as? RasheedAiException
+            if (aiEx != null && (aiEx.category == AiErrorCategory.TRANSIENT_OVERLOAD || aiEx.category == AiErrorCategory.QUOTA_EXCEEDED)) {
+                throw RasheedAiException(
+                    category = aiEx.category,
+                    userMessage = MSG_GOOGLE_SEARCH_BUSY,
+                    cause = aiEx
+                )
+            }
+            throw err
+        }
+    }
+
+    override suspend fun generateExploratoryAcademicDraft(
+        project: ResearchProject,
+        sectionTitle: String,
+        promptOrKeywords: String
+    ): Result<ExploratoryDraftResult> {
+        val cleanKeywords = promptOrKeywords.trim()
+        if (cleanKeywords.isEmpty()) {
+            return Result.failure(
+                RasheedAiException(
+                    category = AiErrorCategory.OTHER,
+                    userMessage = "يرجى إدخال موضوع الفقرة أو الكلمات المفتاحية أولاً."
+                )
+            )
+        }
+
+        val prompt = buildExploratoryDraftPrompt(project, sectionTitle, cleanKeywords)
+        val draftResult = executeWithResilience(
+            tag = "Exploratory academic draft ($sectionTitle)",
+            backoffSchedule = externalSearchRetryBackoffMs
+        ) {
+            if (exploratoryDraftInvoker != null) {
+                val raw = exploratoryDraftInvoker.invoke(prompt)?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: throw IllegalStateException("أعاد المساعد مسودة استكشافية فارغة.")
+                buildExploratoryDraftResult(
+                    sectionTitle = sectionTitle,
+                    userPrompt = cleanKeywords,
+                    rawText = raw,
+                    groundingCitations = emptyList()
+                )
+            } else {
+                val response = exploratoryDraftModel.generateContent(prompt)
+                val rawText = response.text.orEmpty().trim()
+                if (rawText.isBlank()) {
+                    throw IllegalStateException("أعاد المساعد مسودة استكشافية فارغة.")
+                }
+                val chunks = response.candidates.firstOrNull()
+                    ?.groundingMetadata
+                    ?.groundingChunks
+                    .orEmpty()
+                val groundingCitations = chunks.mapNotNull { chunk ->
+                    val web = chunk.web ?: return@mapNotNull null
+                    val uri = web.uri?.trim().orEmpty()
+                    if (uri.isBlank()) return@mapNotNull null
+                    val title = web.title?.trim().orEmpty().ifBlank { uri }
+                    ExploratoryDraftCitation(title = title, url = uri)
+                }.distinctBy { it.url }
+                buildExploratoryDraftResult(
+                    sectionTitle = sectionTitle,
+                    userPrompt = cleanKeywords,
+                    rawText = rawText,
+                    groundingCitations = groundingCitations
+                )
+            }
+        }
+        return draftResult.recoverCatching { err ->
             val aiEx = err as? RasheedAiException
             if (aiEx != null && (aiEx.category == AiErrorCategory.TRANSIENT_OVERLOAD || aiEx.category == AiErrorCategory.QUOTA_EXCEEDED)) {
                 throw RasheedAiException(
@@ -3270,5 +3371,79 @@ class FirebaseRasheedAiService internal constructor(
             4. التزم بالفصحى الأكاديمية الرصينة وتجنب العبارات الآلية النمطية والحشو والتكرار.
             5. احترم الفروق الجوهرية بين البحث القانوني، والبحث الشرعي، والبحث المقارن.
         """.trimIndent()
+
+        private val EXPLORATORY_URL_REGEX = Regex("""https?://[^\s\]\)>"'»«،؛]+""")
+
+        internal fun buildExploratoryDraftPrompt(
+            project: ResearchProject,
+            sectionTitle: String,
+            promptOrKeywords: String
+        ): String {
+            return """
+                استخدم أداة البحث (Google Search Grounding) لكتابة مسودة أكاديمية استكشافية متماسكة دون الاعتماد على ملفات PDF محلية، مع الإلزام بالاستناد إلى مصادر علمية وأكاديمية وقانونية/شرعية موثوقة من الويب.
+                - عنوان المشروع البحثي: ${project.title}
+                - التخصص: ${project.disciplineEnum().labelAr}
+                - الدرجة العلمية: ${project.degreeEnum().labelAr}
+                - المقطع المستهدف في المتن: $sectionTitle
+                - موضوع المسودة أو الكلمات المفتاحية من الباحث: $promptOrKeywords
+
+                التعليمات الإلزامية:
+                1. اكتب فقرات أكاديمية رصينة باللغة العربية تلائم مستوى ${project.degreeEnum().labelAr} في ${project.disciplineEnum().labelAr}.
+                2. يُفرض تضمين إحالات مضمّنة (Inline Citations) وروابط URL مباشرة في صلب النص بعد كل فكرة أو استشهاد (مثل: (المؤلف/المؤسسة، https://...)).
+                3. اعتمد حصراً على نتائج البحث العلمي الأكاديمي والقوانين والموسوعات والمجلات المحكمة التي يعيدها محرك البحث، ولا تختلق أي مرجع أو رابط غير حقيقي.
+                4. أعد نص المسودة الاستكشافية متضمناً الإحالات والروابط المضمنة مباشرة دون مقدمات أو حوار جانبي.
+            """.trimIndent()
+        }
+
+        internal fun buildExploratoryDraftResult(
+            sectionTitle: String,
+            userPrompt: String,
+            rawText: String,
+            groundingCitations: List<ExploratoryDraftCitation>
+        ): ExploratoryDraftResult {
+            val cleanedBody = rawText.trim()
+            val inlineUrls = EXPLORATORY_URL_REGEX.findAll(cleanedBody)
+                .map { it.value.trimEnd('.', ',', '،', ';', '؛', ')') }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .toList()
+
+            val mergedByUrl = linkedMapOf<String, ExploratoryDraftCitation>()
+            groundingCitations.forEach { citation ->
+                val cleanUrl = citation.url.trim()
+                if (cleanUrl.isNotBlank()) {
+                    mergedByUrl[cleanUrl] = ExploratoryDraftCitation(
+                        title = citation.title.trim().ifBlank { cleanUrl },
+                        url = cleanUrl
+                    )
+                }
+            }
+            inlineUrls.forEach { url ->
+                if (!mergedByUrl.containsKey(url)) {
+                    mergedByUrl[url] = ExploratoryDraftCitation(title = url, url = url)
+                }
+            }
+            val citations = mergedByUrl.values.toList()
+
+            val missingUrls = citations.filter { c -> !cleanedBody.contains(c.url) }
+            val finalDraftText = if (missingUrls.isNotEmpty()) {
+                buildString {
+                    append(cleanedBody)
+                    append("\n\nالمصادر والإحالات المستند إليها:")
+                    missingUrls.forEachIndexed { idx, c ->
+                        append("\n[${idx + 1}] ${c.title} (${c.url})")
+                    }
+                }.trim()
+            } else {
+                cleanedBody
+            }
+
+            return ExploratoryDraftResult(
+                sectionTitle = sectionTitle,
+                userPrompt = userPrompt,
+                draftText = finalDraftText,
+                citations = citations
+            )
+        }
     }
 }

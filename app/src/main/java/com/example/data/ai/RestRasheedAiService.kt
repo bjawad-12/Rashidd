@@ -756,6 +756,112 @@ class RestRasheedAiService internal constructor(
         }
     }
 
+    override suspend fun generateExploratoryAcademicDraft(
+        project: ResearchProject,
+        sectionTitle: String,
+        promptOrKeywords: String
+    ): Result<ExploratoryDraftResult> {
+        val cleanKeywords = promptOrKeywords.trim()
+        if (cleanKeywords.isEmpty()) {
+            return Result.failure(
+                RasheedAiException(
+                    category = AiErrorCategory.OTHER,
+                    userMessage = "يرجى إدخال موضوع الفقرة أو الكلمات المفتاحية أولاً."
+                )
+            )
+        }
+
+        val prompt = FirebaseRasheedAiService.buildExploratoryDraftPrompt(
+            project = project,
+            sectionTitle = sectionTitle,
+            promptOrKeywords = cleanKeywords
+        )
+        val tools = JSONArray().apply {
+            put(JSONObject().put("google_search", JSONObject()))
+        }
+        val parts = JSONArray().apply {
+            put(JSONObject().put("text", prompt))
+        }
+
+        val maxAttempts = externalSearchBackoffMs.size + 1
+        var lastBusyError: RasheedAiException? = null
+
+        for (attempt in 0 until maxAttempts) {
+            try {
+                val resp = executeWithAutoRotation { apiKey ->
+                    callGeminiApiWithConfig(
+                        parts = parts,
+                        apiKey = apiKey,
+                        temperature = 0.25,
+                        responseMimeType = null,
+                        responseSchema = null,
+                        systemInstruction = RASHEED_REST_SYSTEM_INSTRUCTION,
+                        tools = tools
+                    )
+                }
+                val rawText = resp.text.trim()
+                if (rawText.isBlank()) {
+                    return Result.failure(
+                        RasheedAiException(
+                            category = AiErrorCategory.OTHER,
+                            userMessage = "أعاد المساعد مسودة استكشافية فارغة."
+                        )
+                    )
+                }
+                val chunks = resp.root.optJSONArray("candidates")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("groundingMetadata")
+                    ?.optJSONArray("groundingChunks")
+                val groundingCitations = buildList {
+                    if (chunks != null) {
+                        for (i in 0 until chunks.length()) {
+                            val web = chunks.optJSONObject(i)?.optJSONObject("web") ?: continue
+                            val uri = web.optString("uri").trim()
+                            if (uri.isBlank()) continue
+                            val title = web.optString("title").trim().ifBlank { uri }
+                            add(ExploratoryDraftCitation(title = title, url = uri))
+                        }
+                    }
+                }.distinctBy { it.url }
+
+                return Result.success(
+                    FirebaseRasheedAiService.buildExploratoryDraftResult(
+                        sectionTitle = sectionTitle,
+                        userPrompt = cleanKeywords,
+                        rawText = rawText,
+                        groundingCitations = groundingCitations
+                    )
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                val wrapped = wrapException(e)
+                val isRetryableBusy = wrapped.category == AiErrorCategory.TRANSIENT_OVERLOAD ||
+                    wrapped.category == AiErrorCategory.QUOTA_EXCEEDED
+                if (!isRetryableBusy) {
+                    return Result.failure(wrapped)
+                }
+                lastBusyError = wrapped
+                Log.w(TAG, "Exploratory draft grounding hit ${wrapped.category} (attempt ${attempt + 1}/$maxAttempts)", wrapped)
+                if (attempt < externalSearchBackoffMs.size) {
+                    delayFn(externalSearchBackoffMs[attempt])
+                }
+            }
+        }
+
+        val finalCause = lastBusyError ?: RasheedAiException(
+            AiErrorCategory.TRANSIENT_OVERLOAD,
+            GOOGLE_SEARCH_BUSY_MESSAGE
+        )
+        return Result.failure(
+            RasheedAiException(
+                category = finalCause.category,
+                userMessage = GOOGLE_SEARCH_BUSY_MESSAGE,
+                cause = finalCause
+            )
+        )
+    }
+
     private fun parseExternalSearchResponse(
         resp: GeminiRestResponse,
         tab: ExternalSearchTab
