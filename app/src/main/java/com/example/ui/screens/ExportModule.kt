@@ -203,6 +203,32 @@ fun ExportReadinessModule(
                         }
                     }
 
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("export_word_font_warning")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Warning,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "تنبيه: يرجى التأكد من تثبيت خط (Amiri) على جهاز الكمبيوتر لضمان ظهور النص العربي بشكل صحيح عند فتح ملف Word.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                    }
+
                     Text(
                         text = "مسار الحفظ المحلي: ${outputDir.absolutePath}",
                         style = MaterialTheme.typography.bodySmall,

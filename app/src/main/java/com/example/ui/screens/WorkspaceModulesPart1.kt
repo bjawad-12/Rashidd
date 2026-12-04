@@ -16,14 +16,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -37,6 +40,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -410,11 +414,88 @@ fun OutlineBuilderModule(
     onAddNode: (OutlineLevel, String, Long, String) -> Unit,
     onUpdateStatus: (OutlineNode, OutlineNodeStatus) -> Unit,
     onDeleteNode: (String) -> Unit,
-    onOpenNodeEditor: (OutlineNode) -> Unit
+    onOpenNodeEditor: (OutlineNode) -> Unit,
+    onEditNodeTitle: (OutlineNode, String) -> Unit = { _, _ -> },
+    onMoveNodeUp: (OutlineNode) -> Unit = {},
+    onMoveNodeDown: (OutlineNode) -> Unit = {}
 ) {
     var level by remember { mutableStateOf(OutlineLevel.CHAPTER) }
     var title by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
+    var editingNode by remember { mutableStateOf<OutlineNode?>(null) }
+    var editedTitle by remember { mutableStateOf("") }
+    var pendingDeleteNode by remember { mutableStateOf<OutlineNode?>(null) }
+
+    editingNode?.let { target ->
+        AlertDialog(
+            onDismissRequest = { editingNode = null },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+            modifier = Modifier.widthIn(max = 420.dp).padding(horizontal = 24.dp),
+            title = { Text("تعديل عنوان عنصر الخطة") },
+            text = {
+                OutlinedTextField(
+                    value = editedTitle,
+                    onValueChange = { editedTitle = it },
+                    label = { Text("العنوان الجديد (${target.levelEnum().labelAr})") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_outline_node_title_input")
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onEditNodeTitle(target, editedTitle)
+                        editingNode = null
+                    },
+                    enabled = editedTitle.trim().isNotEmpty(),
+                    modifier = Modifier.testTag("confirm_edit_outline_node_button")
+                ) {
+                    Text("حفظ")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { editingNode = null },
+                    modifier = Modifier.testTag("cancel_edit_outline_node_button")
+                ) {
+                    Text("إلغاء")
+                }
+            }
+        )
+    }
+
+    pendingDeleteNode?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteNode = null },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+            modifier = Modifier.widthIn(max = 420.dp).padding(horizontal = 24.dp),
+            title = { Text("حذف عنصر الخطة") },
+            text = {
+                Text("هل تريد حذف «${target.levelEnum().labelAr}: ${target.title}» من الخطة العلمية؟ لن يتم حذف مقاطع المتن المرتبطة.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteNode(target.id)
+                        pendingDeleteNode = null
+                    },
+                    modifier = Modifier.testTag("confirm_delete_outline_node_button")
+                ) {
+                    Text("حذف", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingDeleteNode = null },
+                    modifier = Modifier.testTag("cancel_delete_outline_node_button")
+                ) {
+                    Text("إلغاء")
+                }
+            }
+        )
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -493,7 +574,7 @@ fun OutlineBuilderModule(
                 )
             }
         } else {
-            items(nodes, key = { it.id }) { node ->
+            itemsIndexed(nodes, key = { _, node -> node.id }) { index, node ->
                 val indentPadding = when (node.levelEnum()) {
                     OutlineLevel.PART -> 0.dp
                     OutlineLevel.CHAPTER -> 10.dp
@@ -502,6 +583,8 @@ fun OutlineBuilderModule(
                     OutlineLevel.BRANCH -> 40.dp
                 }
                 val hasLinkedSection = sections.any { it.outlineNodeId == node.id }
+                val canMoveUp = !isBusy && index > 0
+                val canMoveDown = !isBusy && index < nodes.lastIndex
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
@@ -509,6 +592,7 @@ fun OutlineBuilderModule(
                         .widthIn(max = 860.dp)
                         .fillMaxWidth()
                         .padding(start = indentPadding)
+                        .testTag("outline_node_card_${node.id}")
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
@@ -534,8 +618,50 @@ fun OutlineBuilderModule(
                                     )
                                 }
                             }
-                            IconButton(onClick = { onDeleteNode(node.id) }) {
-                                Icon(Icons.Default.DeleteOutline, contentDescription = "حذف عنصر الخطة")
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = { onMoveNodeUp(node) },
+                                    enabled = canMoveUp,
+                                    modifier = Modifier.testTag("move_up_outline_node_${node.id}")
+                                ) {
+                                    Icon(
+                                        Icons.Default.ArrowUpward,
+                                        contentDescription = "تحريك عنصر الخطة لأعلى"
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onMoveNodeDown(node) },
+                                    enabled = canMoveDown,
+                                    modifier = Modifier.testTag("move_down_outline_node_${node.id}")
+                                ) {
+                                    Icon(
+                                        Icons.Default.ArrowDownward,
+                                        contentDescription = "تحريك عنصر الخطة لأسفل"
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        editingNode = node
+                                        editedTitle = node.title
+                                    },
+                                    enabled = !isBusy,
+                                    modifier = Modifier.testTag("edit_outline_node_${node.id}")
+                                ) {
+                                    Icon(
+                                        Icons.Default.Edit,
+                                        contentDescription = "تعديل عنوان عنصر الخطة"
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { pendingDeleteNode = node },
+                                    enabled = !isBusy,
+                                    modifier = Modifier.testTag("delete_outline_node_${node.id}")
+                                ) {
+                                    Icon(
+                                        Icons.Default.DeleteOutline,
+                                        contentDescription = "حذف عنصر الخطة"
+                                    )
+                                }
                             }
                         }
 

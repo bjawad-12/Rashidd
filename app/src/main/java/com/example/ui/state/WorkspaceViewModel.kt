@@ -894,6 +894,90 @@ class WorkspaceViewModel(
         }
     }
 
+    fun updateOutlineNodeTitle(node: OutlineNode, newTitle: String) {
+        val cleanTitle = newTitle.trim()
+        if (cleanTitle.isEmpty() || cleanTitle.length > 240) {
+            _error.value = "يرجى إدخال عنوان صحيح لعنصر الخطة (بين 1 و240 حرفاً)."
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.updateOutlineNode(
+                userId = currentUserId,
+                projectId = projectId,
+                nodeId = node.id,
+                title = cleanTitle,
+                level = node.levelEnum(),
+                status = node.statusEnum(),
+                orderIndex = node.orderIndex,
+                notes = node.notes
+            ).onSuccess {
+                _message.value = "تم تحديث عنوان عنصر الخطة."
+            }.onFailure {
+                _error.value = it.localizedMessage ?: "تعذر تحديث عنوان عنصر الخطة."
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun moveOutlineNodeUp(node: OutlineNode) {
+        moveOutlineNode(node.id, direction = -1)
+    }
+
+    fun moveOutlineNodeDown(node: OutlineNode) {
+        moveOutlineNode(node.id, direction = 1)
+    }
+
+    private fun moveOutlineNode(nodeId: String, direction: Int) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                val currentNodes = runCatching {
+                    repository.observeOutlineNodes(currentUserId, projectId).first()
+                }.getOrElse {
+                    (outlineState.value as? UiState.Success)?.data.orEmpty()
+                }.sortedBy { it.orderIndex }
+
+                val index = currentNodes.indexOfFirst { it.id == nodeId }
+                if (index < 0) return@launch
+                val targetIndex = index + direction
+                if (targetIndex !in currentNodes.indices) return@launch
+
+                val reordered = currentNodes.toMutableList()
+                val moved = reordered.removeAt(index)
+                reordered.add(targetIndex, moved)
+
+                var failedError: Throwable? = null
+                reordered.forEachIndexed { idx, item ->
+                    val targetOrder = idx.toLong()
+                    if (item.orderIndex != targetOrder || item.id == moved.id || item.id == currentNodes[targetIndex].id) {
+                        val result = repository.updateOutlineNode(
+                            userId = currentUserId,
+                            projectId = projectId,
+                            nodeId = item.id,
+                            title = item.title,
+                            level = item.levelEnum(),
+                            status = item.statusEnum(),
+                            orderIndex = targetOrder,
+                            notes = item.notes
+                        )
+                        if (result.isFailure && failedError == null) {
+                            failedError = result.exceptionOrNull()
+                        }
+                    }
+                }
+                val err = failedError
+                if (err != null) {
+                    _error.value = err.localizedMessage ?: "تعذر إعادة ترتيب عناصر الخطة."
+                } else {
+                    _message.value = "تم تحديث ترتيب عنصر الخطة."
+                }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
     fun deleteOutlineNode(nodeId: String) {
         viewModelScope.launch {
             repository.deleteOutlineNode(currentUserId, projectId, nodeId)

@@ -9,6 +9,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.createSavedStateHandle
@@ -20,11 +21,16 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.core.firebase.LocalAuthSession
 import com.example.core.firebase.authStateFlow
 import com.example.core.firebase.configureAppCheck
+import com.example.core.firebase.isFirebaseConfigured
+import com.example.data.ai.AIEngineFactory
 import com.example.data.ai.FirebaseRasheedAiService
+import com.example.data.ai.PlaceholderRasheedAiService
 import com.example.data.guides.GuideDocumentProcessor
 import com.example.data.guides.LocalGuideStorage
+import com.example.data.repository.InMemoryResearchRepository
 import com.example.data.repository.ResearchRepository
 import com.example.data.sources.LocalSourceStorage
 import com.example.data.sources.SourceDocumentProcessor
@@ -69,30 +75,50 @@ private object RasheedRoutes {
 }
 
 @Composable
-fun AppContent(auth: FirebaseAuth = Firebase.auth) {
-    val currentUser by auth.authStateFlow()
-        .collectAsStateWithLifecycle(initialValue = auth.currentUser)
-    val user = currentUser
+fun AppContent(auth: FirebaseAuth? = null) {
+    val context = LocalContext.current
+    val firebaseReady = remember(context, auth) {
+        auth != null || isFirebaseConfigured(context)
+    }
 
-    if (user == null) {
-        AuthScreen(onAuthSuccess = {})
+    if (firebaseReady) {
+        val resolvedAuth = remember(auth) { auth ?: Firebase.auth }
+        val currentUser by resolvedAuth.authStateFlow()
+            .collectAsStateWithLifecycle(initialValue = resolvedAuth.currentUser)
+        val user = currentUser
+
+        if (user == null) {
+            AuthScreen(onAuthSuccess = {})
+        } else {
+            key(user.uid) {
+                AuthenticatedRasheedApp(currentUserId = user.uid, useFirebase = true)
+            }
+        }
     } else {
-        key(user.uid) {
-            AuthenticatedRasheedApp(currentUserId = user.uid)
+        val localUserId by LocalAuthSession.currentUserId.collectAsStateWithLifecycle()
+        val userId = localUserId
+
+        if (userId == null) {
+            AuthScreen(onAuthSuccess = {})
+        } else {
+            key(userId) {
+                AuthenticatedRasheedApp(currentUserId = userId, useFirebase = false)
+            }
         }
     }
 }
 
 @Composable
-private fun AuthenticatedRasheedApp(currentUserId: String) {
+private fun AuthenticatedRasheedApp(currentUserId: String, useFirebase: Boolean) {
     val navController = rememberNavController()
     val mainViewModel: MainViewModel = viewModel(
-        key = "main_$currentUserId",
+        key = "main_${useFirebase}_$currentUserId",
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY])
+                val repo = if (useFirebase) ResearchRepository(app) else InMemoryResearchRepository.shared
                 MainViewModel(
-                    repository = ResearchRepository(app),
+                    repository = repo,
                     currentUserId = currentUserId
                 )
             }
@@ -101,6 +127,7 @@ private fun AuthenticatedRasheedApp(currentUserId: String) {
 
     val profileState by mainViewModel.profileState.collectAsStateWithLifecycle()
     val projectsState by mainViewModel.projectsState.collectAsStateWithLifecycle()
+    val approvedGuideTitles by mainViewModel.approvedGuideTitles.collectAsStateWithLifecycle()
     val isSaving by mainViewModel.isSaving.collectAsStateWithLifecycle()
     val feedbackMessage by mainViewModel.feedbackMessage.collectAsStateWithLifecycle()
     val errorMessage by mainViewModel.errorMessage.collectAsStateWithLifecycle()
@@ -137,6 +164,7 @@ private fun AuthenticatedRasheedApp(currentUserId: String) {
             LaunchedEffect(Unit) { mainViewModel.clearMessages() }
             ProfileScreen(
                 profileState = profileState,
+                availableApprovedGuides = approvedGuideTitles,
                 isSaving = isSaving,
                 errorMessage = errorMessage,
                 feedbackMessage = feedbackMessage,
@@ -194,11 +222,16 @@ private fun AuthenticatedRasheedApp(currentUserId: String) {
             }
 
             val workspaceViewModel: WorkspaceViewModel = viewModel(
-                key = "ws_${currentUserId}_$projectId",
+                key = "ws_${useFirebase}_${currentUserId}_$projectId",
                 factory = viewModelFactory {
                     initializer {
                         val app = checkNotNull(this[APPLICATION_KEY])
-                        val aiService = com.example.data.ai.AIEngineFactory.createService(app)
+                        val factoryService = AIEngineFactory.createService(app)
+                        val aiService = if (!useFirebase && factoryService is FirebaseRasheedAiService) {
+                            PlaceholderRasheedAiService()
+                        } else {
+                            factoryService
+                        }
                         val guideStorage = LocalGuideStorage(app)
                         val guideProcessor = GuideDocumentProcessor(
                             appContext = app,
@@ -211,8 +244,9 @@ private fun AuthenticatedRasheedApp(currentUserId: String) {
                             storage = sourceStorage,
                             aiService = aiService
                         )
+                        val repo = if (useFirebase) ResearchRepository(app) else InMemoryResearchRepository.shared
                         WorkspaceViewModel(
-                            repository = ResearchRepository(app),
+                            repository = repo,
                             aiService = aiService,
                             currentUserId = currentUserId,
                             projectId = projectId,

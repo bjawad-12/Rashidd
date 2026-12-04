@@ -104,14 +104,22 @@ import kotlinx.coroutines.tasks.await
 import java.util.concurrent.ConcurrentHashMap
 
 open class ResearchRepository(
-    private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val _db: FirebaseFirestore?,
+    private val _auth: FirebaseAuth? = runCatching { Firebase.auth }.getOrNull()
 ) {
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id)
         )
     )
+
+    protected constructor() : this(_db = null, _auth = null)
+
+    private val db: FirebaseFirestore
+        get() = checkNotNull(_db) { "FirebaseFirestore is not initialized." }
+
+    private val auth: FirebaseAuth
+        get() = checkNotNull(_auth) { "FirebaseAuth is not initialized." }
 
     private val lastRevisionIdBySection = ConcurrentHashMap<String, String>()
 
@@ -167,7 +175,7 @@ open class ResearchRepository(
         )
     }
 
-    suspend fun saveProfile(userId: String, profile: ResearcherProfile): Result<Unit> {
+    open suspend fun saveProfile(userId: String, profile: ResearcherProfile): Result<Unit> {
         val path = "users/$userId"
         return try {
             val uid = requireUserId(userId)
@@ -205,7 +213,7 @@ open class ResearchRepository(
 
     // --- 2. Research Projects ---
 
-    fun observeProjects(userId: String): Flow<List<ResearchProject>> {
+    open fun observeProjects(userId: String): Flow<List<ResearchProject>> {
         val path = "users/$userId/projects"
         return safeSnapshotFlow(
             uid = userId,
@@ -242,7 +250,7 @@ open class ResearchRepository(
         )
     }
 
-    suspend fun createProject(userId: String, project: ResearchProject): Result<String> {
+    open suspend fun createProject(userId: String, project: ResearchProject): Result<String> {
         var path = "users/$userId/projects"
         return try {
             val uid = requireUserId(userId)
@@ -266,7 +274,7 @@ open class ResearchRepository(
         }
     }
 
-    suspend fun updateProjectFields(
+    open suspend fun updateProjectFields(
         userId: String,
         projectId: String,
         updates: Map<String, Any>
@@ -294,7 +302,7 @@ open class ResearchRepository(
         }
     }
 
-    suspend fun deleteProject(userId: String, projectId: String): Result<Unit> {
+    open suspend fun deleteProject(userId: String, projectId: String): Result<Unit> {
         val path = "users/$userId/projects/$projectId"
         return try {
             val uid = requireUserId(userId)
@@ -369,7 +377,7 @@ open class ResearchRepository(
         )
     }
 
-    suspend fun addOutlineNode(
+    open suspend fun addOutlineNode(
         userId: String,
         projectId: String,
         level: OutlineLevel,
@@ -409,7 +417,7 @@ open class ResearchRepository(
         }
     }
 
-    suspend fun updateOutlineNode(
+    open suspend fun updateOutlineNode(
         userId: String,
         projectId: String,
         nodeId: String,
@@ -446,7 +454,7 @@ open class ResearchRepository(
         }
     }
 
-    suspend fun deleteOutlineNode(userId: String, projectId: String, nodeId: String): Result<Unit> {
+    open suspend fun deleteOutlineNode(userId: String, projectId: String, nodeId: String): Result<Unit> {
         val path = "users/$userId/projects/$projectId/outline_nodes/$nodeId"
         return try {
             val uid = requireUserId(userId)
@@ -485,7 +493,7 @@ open class ResearchRepository(
         )
     }
 
-    suspend fun createSection(
+    open suspend fun createSection(
         userId: String,
         projectId: String,
         title: String,
@@ -812,7 +820,7 @@ open class ResearchRepository(
         )
     }
 
-    suspend fun addSource(userId: String, projectId: String, source: ResearchSource): Result<String> {
+    open suspend fun addSource(userId: String, projectId: String, source: ResearchSource): Result<String> {
         var path = "users/$userId/projects/$projectId/sources"
         return try {
             val uid = requireUserId(userId)
@@ -2241,7 +2249,7 @@ open class ResearchRepository(
         )
     }
 
-    suspend fun addSupervisorNote(
+    open suspend fun addSupervisorNote(
         userId: String,
         projectId: String,
         targetSectionTitle: String,
@@ -2279,7 +2287,7 @@ open class ResearchRepository(
         }
     }
 
-    suspend fun updateSupervisorNoteStatus(
+    open suspend fun updateSupervisorNoteStatus(
         userId: String,
         projectId: String,
         noteId: String,
@@ -2329,7 +2337,7 @@ open class ResearchRepository(
         )
     }
 
-    suspend fun addGuideRule(
+    open suspend fun addGuideRule(
         userId: String,
         projectId: String,
         rule: UniversityGuideRule
@@ -2369,7 +2377,7 @@ open class ResearchRepository(
         }
     }
 
-    suspend fun toggleGuideRuleConfirmed(
+    open suspend fun toggleGuideRuleConfirmed(
         userId: String,
         projectId: String,
         ruleId: String,

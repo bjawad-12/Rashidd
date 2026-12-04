@@ -5,14 +5,23 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.repository.ResearchRepository
 import com.example.domain.model.DegreeLevel
 import com.example.domain.model.DisciplineCategory
+import com.example.domain.model.GuideExtractionStatus
 import com.example.domain.model.ProjectStatus
 import com.example.domain.model.ResearchLanguage
 import com.example.domain.model.ResearchProject
 import com.example.domain.model.ResearcherProfile
+import com.example.domain.model.RuleApprovalStatus
 import com.example.domain.model.TitleStatus
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 class MainViewModel(
@@ -27,6 +36,50 @@ class MainViewModel(
     val projectsState: StateFlow<UiState<List<ResearchProject>>> =
         repository.observeProjects(currentUserId)
             .asUiStateFlow(viewModelScope, TAG, "تعذر تحميل قائمة المشاريع البحثية.")
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val approvedGuideTitles: StateFlow<List<String>> =
+        repository.observeProjects(currentUserId)
+            .flatMapLatest { projects ->
+                if (projects.isEmpty()) {
+                    flowOf(emptyList())
+                } else {
+                    combine(
+                        projects.map { project ->
+                            combine(
+                                repository.observeUniversityGuides(currentUserId, project.id)
+                                    .catch { emit(emptyList()) },
+                                repository.observeExtractedGuideRules(currentUserId, project.id)
+                                    .catch { emit(emptyList()) },
+                                repository.observeGuideRules(currentUserId, project.id)
+                                    .catch { emit(emptyList()) }
+                            ) { guides, extractedRules, legacyRules ->
+                                val approvedIds = extractedRules
+                                    .filter { it.approvalEnum() == RuleApprovalStatus.APPROVED }
+                                    .map { it.guideId }
+                                    .toSet()
+                                val approvedDocTitles = guides
+                                    .filter { guide ->
+                                        guide.statusEnum() !in setOf(
+                                            GuideExtractionStatus.QUEUED,
+                                            GuideExtractionStatus.EXTRACTING,
+                                            GuideExtractionStatus.FAILED
+                                        ) && guide.resolvedGuideId() in approvedIds
+                                    }
+                                    .map { it.title.trim() }
+                                val legacyTitles = legacyRules
+                                    .filter { it.confirmedByResearcher }
+                                    .map { it.guideName.trim() }
+                                (approvedDocTitles + legacyTitles).filter { it.isNotEmpty() }
+                            }
+                        }
+                    ) { perProject ->
+                        perProject.flatMap { it }.distinct().sorted()
+                    }
+                }
+            }
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _isSaving = MutableStateFlow(false)
     val isSaving: StateFlow<Boolean> = _isSaving.asStateFlow()

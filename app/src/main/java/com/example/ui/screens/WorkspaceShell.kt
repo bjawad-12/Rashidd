@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -10,6 +12,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
@@ -27,6 +30,8 @@ import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Menu
@@ -70,6 +75,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -96,6 +102,76 @@ enum class WorkspaceModule(val labelAr: String, val icon: ImageVector) {
     INTEGRITY("النزاهة العلمية", Icons.Default.VerifiedUser),
     EXPORT("الإخراج النهائي", Icons.Default.Output)
 }
+
+internal data class WorkspaceNavGroup(
+    val id: String,
+    val labelAr: String,
+    val icon: ImageVector,
+    val modules: List<WorkspaceModule>,
+    val collapsible: Boolean = modules.size > 1
+)
+
+internal val WORKSPACE_NAV_GROUPS = listOf(
+    WorkspaceNavGroup(
+        id = "overview",
+        labelAr = "نظرة عامة",
+        icon = Icons.Default.Dashboard,
+        modules = listOf(WorkspaceModule.OVERVIEW),
+        collapsible = false
+    ),
+    WorkspaceNavGroup(
+        id = "researcher_settings",
+        labelAr = "إعدادات الباحث",
+        icon = Icons.Default.School,
+        modules = listOf(WorkspaceModule.UNIVERSITY_GUIDE, WorkspaceModule.METHODOLOGY)
+    ),
+    WorkspaceNavGroup(
+        id = "plan_lit_review",
+        labelAr = "الخطة والدراسات السابقة",
+        icon = Icons.Default.AccountTree,
+        modules = listOf(WorkspaceModule.OUTLINE, WorkspaceModule.PREVIOUS_STUDIES)
+    ),
+    WorkspaceNavGroup(
+        id = "source_library",
+        labelAr = "مكتبة المصادر",
+        icon = Icons.Default.Book,
+        modules = listOf(WorkspaceModule.SOURCES, WorkspaceModule.EXTERNAL_SOURCES)
+    ),
+    WorkspaceNavGroup(
+        id = "specialized_engines",
+        labelAr = "المحركات التخصصية",
+        icon = Icons.AutoMirrored.Filled.ManageSearch,
+        modules = listOf(
+            WorkspaceModule.TUNISIAN_LAW,
+            WorkspaceModule.ISLAMIC_RESEARCH,
+            WorkspaceModule.COMPARATIVE_RESEARCH,
+            WorkspaceModule.RETRIEVAL
+        )
+    ),
+    WorkspaceNavGroup(
+        id = "manuscript_footnotes",
+        labelAr = "محرر المتن والهوامش",
+        icon = Icons.Default.Description,
+        modules = listOf(WorkspaceModule.EDITOR, WorkspaceModule.FOOTNOTES)
+    ),
+    WorkspaceNavGroup(
+        id = "review_integrity",
+        labelAr = "المراجعة والنزاهة",
+        icon = Icons.Default.VerifiedUser,
+        modules = listOf(
+            WorkspaceModule.LANGUAGE_REVIEW,
+            WorkspaceModule.INTEGRITY,
+            WorkspaceModule.SUPERVISOR_NOTES
+        )
+    ),
+    WorkspaceNavGroup(
+        id = "final_export",
+        labelAr = "الإخراج النهائي",
+        icon = Icons.Default.Output,
+        modules = listOf(WorkspaceModule.EXPORT),
+        collapsible = false
+    )
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -270,17 +346,127 @@ fun WorkspaceShell(
                         }
                     }
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                    WorkspaceModule.entries.forEach { module ->
-                        NavigationDrawerItem(
-                            selected = currentModule == module,
-                            onClick = {
-                                currentModule = module
-                                scope.launch { drawerState.close() }
-                            },
-                            icon = { Icon(module.icon, contentDescription = null) },
-                            label = { Text(module.labelAr) },
-                            modifier = Modifier.testTag("drawer_module_${module.name.lowercase()}")
+                    var expandedGroupIds by remember(initialModule) {
+                        mutableStateOf(
+                            WORKSPACE_NAV_GROUPS
+                                .firstOrNull { initialModule in it.modules }
+                                ?.id
+                                ?.let { setOf(it) }
+                                ?: emptySet()
                         )
+                    }
+                    LaunchedEffect(currentModule) {
+                        WORKSPACE_NAV_GROUPS.firstOrNull { currentModule in it.modules }?.let { activeGroup ->
+                            if (activeGroup.collapsible && activeGroup.id !in expandedGroupIds) {
+                                expandedGroupIds = expandedGroupIds + activeGroup.id
+                            }
+                        }
+                    }
+
+                    WORKSPACE_NAV_GROUPS.forEachIndexed { index, group ->
+                        if (!group.collapsible) {
+                            if (index == WORKSPACE_NAV_GROUPS.lastIndex) {
+                                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                            }
+                            val module = group.modules.first()
+                            NavigationDrawerItem(
+                                selected = currentModule == module,
+                                onClick = {
+                                    currentModule = module
+                                    scope.launch { drawerState.close() }
+                                },
+                                icon = { Icon(module.icon, contentDescription = null) },
+                                label = { Text(group.labelAr) },
+                                modifier = Modifier.testTag("drawer_module_${module.name.lowercase()}")
+                            )
+                            if (index == 0) {
+                                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                            }
+                        } else {
+                            val isExpanded = group.id in expandedGroupIds
+                            val containsActiveModule = currentModule in group.modules
+                            Surface(
+                                color = if (containsActiveModule && !isExpanded) {
+                                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+                                } else {
+                                    MaterialTheme.colorScheme.surface
+                                },
+                                shape = MaterialTheme.shapes.medium,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clickable {
+                                        expandedGroupIds = if (isExpanded) {
+                                            expandedGroupIds - group.id
+                                        } else {
+                                            expandedGroupIds + group.id
+                                        }
+                                    }
+                                    .testTag("drawer_group_${group.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            imageVector = group.icon,
+                                            contentDescription = null,
+                                            tint = if (containsActiveModule) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                        )
+                                        Text(
+                                            text = group.labelAr,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = if (containsActiveModule) FontWeight.Bold else FontWeight.SemiBold,
+                                            color = if (containsActiveModule) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                        contentDescription = if (isExpanded) "طي المجموعة" else "توسيع المجموعة",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            AnimatedVisibility(visible = isExpanded) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    group.modules.forEach { module ->
+                                        NavigationDrawerItem(
+                                            selected = currentModule == module,
+                                            onClick = {
+                                                currentModule = module
+                                                scope.launch { drawerState.close() }
+                                            },
+                                            icon = { Icon(module.icon, contentDescription = null) },
+                                            label = { Text(module.labelAr) },
+                                            modifier = Modifier.testTag("drawer_module_${module.name.lowercase()}")
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -408,19 +594,24 @@ fun WorkspaceShell(
                         NavigationRail(
                             modifier = Modifier.verticalScroll(rememberScrollState())
                         ) {
-                            WorkspaceModule.entries.forEach { module ->
-                                NavigationRailItem(
-                                    selected = currentModule == module,
-                                    onClick = { currentModule = module },
-                                    icon = { Icon(module.icon, contentDescription = module.labelAr) },
-                                    label = {
-                                        Text(
-                                            text = module.labelAr,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                )
+                            WORKSPACE_NAV_GROUPS.forEachIndexed { groupIndex, group ->
+                                if (groupIndex > 0) {
+                                    HorizontalDivider(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+                                }
+                                group.modules.forEach { module ->
+                                    NavigationRailItem(
+                                        selected = currentModule == module,
+                                        onClick = { currentModule = module },
+                                        icon = { Icon(module.icon, contentDescription = module.labelAr) },
+                                        label = {
+                                            Text(
+                                                text = module.labelAr,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
@@ -541,7 +732,10 @@ fun WorkspaceShell(
                                             onOpenNodeEditor = { node ->
                                                 viewModel.openOrCreateSectionForNode(node, sections)
                                                 currentModule = WorkspaceModule.EDITOR
-                                            }
+                                            },
+                                            onEditNodeTitle = viewModel::updateOutlineNodeTitle,
+                                            onMoveNodeUp = viewModel::moveOutlineNodeUp,
+                                            onMoveNodeDown = viewModel::moveOutlineNodeDown
                                         )
 
                                         WorkspaceModule.EDITOR -> ManuscriptEditorModule(

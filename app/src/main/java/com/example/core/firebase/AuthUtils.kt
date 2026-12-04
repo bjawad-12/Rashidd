@@ -51,7 +51,9 @@ object LocalAuthSession {
 
 fun isFirebaseConfigured(context: Context): Boolean {
     return runCatching {
-        FirebaseApp.getApps(context).isNotEmpty() || FirebaseApp.initializeApp(context) != null
+        val app = FirebaseApp.getApps(context).firstOrNull() ?: FirebaseApp.initializeApp(context)
+        val projectId = app?.options?.projectId
+        !projectId.isNullOrBlank() && projectId != "remixed-project-id"
     }.getOrDefault(false)
 }
 

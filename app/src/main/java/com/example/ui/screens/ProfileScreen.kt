@@ -23,12 +23,16 @@ import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -59,6 +63,7 @@ import com.example.ui.state.UiState
 @Composable
 fun ProfileScreen(
     profileState: UiState<ResearcherProfile?>,
+    availableApprovedGuides: List<String> = emptyList(),
     isSaving: Boolean,
     errorMessage: String?,
     feedbackMessage: String?,
@@ -260,13 +265,73 @@ fun ProfileScreen(
                     }
                 }
 
-                OutlinedTextField(
-                    value = approvedGuide,
-                    onValueChange = { approvedGuide = it },
-                    label = { Text("دليل الباحث المعتمد") },
-                    singleLine = true,
+                var guideMenuExpanded by remember { mutableStateOf(false) }
+                val guideOptions = remember(availableApprovedGuides, approvedGuide) {
+                    (availableApprovedGuides + listOfNotNull(approvedGuide.takeIf { it.isNotBlank() }))
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .distinct()
+                }
+
+                ExposedDropdownMenuBox(
+                    expanded = guideMenuExpanded,
+                    onExpandedChange = { guideMenuExpanded = !guideMenuExpanded },
                     modifier = Modifier.fillMaxWidth()
-                )
+                ) {
+                    OutlinedTextField(
+                        value = approvedGuide.ifBlank { "اختر دليلاً جامعياً معتمداً" },
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("دليل الباحث المعتمد") },
+                        trailingIcon = {
+                            ExposedDropdownMenuDefaults.TrailingIcon(expanded = guideMenuExpanded)
+                        },
+                        supportingText = if (availableApprovedGuides.isEmpty()) {
+                            {
+                                Text("لا توجد أدلة جامعية مرفوعة ومعتمدة بعد؛ ارفع الدليل واعتمد قواعده من وحدة «دليل الباحث».")
+                            }
+                        } else null,
+                        singleLine = true,
+                        modifier = Modifier
+                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                            .fillMaxWidth()
+                            .testTag("profile_approved_guide_dropdown")
+                    )
+                    ExposedDropdownMenu(
+                        expanded = guideMenuExpanded,
+                        onDismissRequest = { guideMenuExpanded = false },
+                        modifier = Modifier.testTag("profile_approved_guide_menu")
+                    ) {
+                        if (approvedGuide.isNotBlank()) {
+                            DropdownMenuItem(
+                                text = { Text("بدون دليل محدد") },
+                                onClick = {
+                                    approvedGuide = ""
+                                    guideMenuExpanded = false
+                                },
+                                modifier = Modifier.testTag("profile_approved_guide_clear_option")
+                            )
+                        }
+                        if (guideOptions.isEmpty()) {
+                            DropdownMenuItem(
+                                text = { Text("لا توجد أدلة معتمدة متاحة حالياً") },
+                                onClick = { guideMenuExpanded = false },
+                                enabled = false
+                            )
+                        } else {
+                            guideOptions.forEachIndexed { index, title ->
+                                DropdownMenuItem(
+                                    text = { Text(title) },
+                                    onClick = {
+                                        approvedGuide = title
+                                        guideMenuExpanded = false
+                                    },
+                                    modifier = Modifier.testTag("profile_approved_guide_option_$index")
+                                )
+                            }
+                        }
+                    }
+                }
 
                 Button(
                     onClick = {
@@ -315,7 +380,11 @@ fun ProfileScreen(
 
                 OutlinedButton(
                     onClick = {
-                        signOutResearcher(credentialManager = credentialManager, scope = scope)
+                        signOutResearcher(
+                            credentialManager = credentialManager,
+                            scope = scope,
+                            context = context
+                        )
                     },
                     colors = ButtonDefaults.outlinedButtonColors(
                         contentColor = MaterialTheme.colorScheme.error
