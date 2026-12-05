@@ -191,6 +191,15 @@ data class ExploratoryDraftResult(
 )
 
 interface RasheedAiService {
+    val supportsTextEmbeddings: Boolean
+        get() = false
+
+    val activeModelName: String
+        get() = "unknown"
+
+    val semanticFallbackMessage: String
+        get() = DEFAULT_SEMANTIC_FALLBACK_MESSAGE
+
     suspend fun reviewProblematic(project: ResearchProject): Result<ProblematicReviewResult>
     suspend fun reviewParagraph(
         project: ResearchProject,
@@ -303,6 +312,11 @@ interface RasheedAiService {
         sectionTitle: String,
         promptOrKeywords: String
     ): Result<ExploratoryDraftResult> = Result.failure(UnsupportedOperationException("Exploratory academic draft is not configured."))
+
+    companion object {
+        const val DEFAULT_SEMANTIC_FALLBACK_MESSAGE =
+            "البحث الدلالي غير متاح حالياً، تم التحويل للبحث بالكلمات المفتاحية."
+    }
 }
 
 class FirebaseRasheedAiService internal constructor(
@@ -328,6 +342,12 @@ class FirebaseRasheedAiService internal constructor(
     private val externalSearchRetryBackoffMs: List<Long> = EXTERNAL_SEARCH_RETRY_BACKOFF_MS,
     private val delayFn: suspend (Long) -> Unit = { delay(it) }
 ) : RasheedAiService {
+
+    override val supportsTextEmbeddings: Boolean
+        get() = embeddingInvoker != null
+
+    override val activeModelName: String
+        get() = MODEL_NAME
 
     constructor() : this(
         problematicInvoker = null,

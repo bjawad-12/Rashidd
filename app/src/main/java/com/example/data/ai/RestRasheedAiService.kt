@@ -40,6 +40,14 @@ class RestRasheedAiService internal constructor(
     private val delayFn: suspend (Long) -> Unit = { delay(it) }
 ) : RasheedAiService {
 
+    override val supportsTextEmbeddings: Boolean = true
+
+    override val activeModelName: String
+        get() = configManager.model.trim().ifBlank { AIConfigManager.DEFAULT_MODEL }
+
+    override val semanticFallbackMessage: String
+        get() = SEMANTIC_REST_FALLBACK_MESSAGE
+
     constructor(
         configManager: AIConfigManager,
         client: OkHttpClient = defaultOkHttpClient()

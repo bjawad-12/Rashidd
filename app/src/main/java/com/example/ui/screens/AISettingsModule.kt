@@ -82,10 +82,14 @@ private val PROVIDER_OPTIONS = listOf(
 )
 
 private val MODEL_OPTIONS = listOf(
-    ModelOption("gemini-3.8-flash-lite", "gemini-3.8-flash-lite (سريع، حصة أعلى)"),
-    ModelOption("gemini-4-hydrogen", "gemini-4-hydrogen (تحليل معمق، حصة أقل)"),
-    ModelOption("gemini-1.5-flash", "gemini-1.5-flash (تقليدي، حصة مرتفعة)"),
-    ModelOption("custom", "مخصص (إدخال يدوي)")
+    ModelOption("gemini-3.8-flash", "gemini-3.8-flash (افتراضي)"),
+    ModelOption("gemini-3.6-flash", "gemini-3.6-flash"),
+    ModelOption("gemini-3.5-flash-lite", "gemini-3.5-flash-lite"),
+    ModelOption("gemini-3.1-flash-lite", "gemini-3.1-flash-lite"),
+    ModelOption("gemini-2.5-pro", "gemini-2.5-pro"),
+    ModelOption("gemini-2.5-flash", "gemini-2.5-flash"),
+    ModelOption("gemini-2.5-flash-lite", "gemini-2.5-flash-lite"),
+    ModelOption("gemini-4-hydrogen", "gemini-4-hydrogen")
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -101,9 +105,6 @@ fun AISettingsModule(
 
     var provider by remember { mutableStateOf(configManager.provider) }
     var model by remember { mutableStateOf(configManager.model) }
-    var useCustomModel by remember {
-        mutableStateOf(MODEL_OPTIONS.take(3).none { it.id == configManager.model })
-    }
     var autoRotate by remember { mutableStateOf(configManager.autoRotate) }
     var apiKeys by remember { mutableStateOf(configManager.getApiKeys()) }
     var newKeyInput by remember { mutableStateOf("") }
@@ -277,12 +278,8 @@ fun AISettingsModule(
                             fontWeight = FontWeight.Bold
                         )
 
-                        val selectedModelLabel = if (useCustomModel) {
-                            MODEL_OPTIONS.last().labelAr
-                        } else {
-                            MODEL_OPTIONS.firstOrNull { it.id == model }?.labelAr
-                                ?: MODEL_OPTIONS.first().labelAr
-                        }
+                        val selectedModelLabel = MODEL_OPTIONS.firstOrNull { it.id == model }?.labelAr
+                            ?: model.ifBlank { MODEL_OPTIONS.first().labelAr }
 
                         ExposedDropdownMenuBox(
                             expanded = modelMenuExpanded,
@@ -310,15 +307,7 @@ fun AISettingsModule(
                                     DropdownMenuItem(
                                         text = { Text(option.labelAr) },
                                         onClick = {
-                                            if (option.id == "custom") {
-                                                useCustomModel = true
-                                                if (MODEL_OPTIONS.take(3).any { it.id == model }) {
-                                                    model = ""
-                                                }
-                                            } else {
-                                                useCustomModel = false
-                                                model = option.id
-                                            }
+                                            model = option.id
                                             modelMenuExpanded = false
                                             savedMessage = null
                                         },
@@ -326,22 +315,6 @@ fun AISettingsModule(
                                     )
                                 }
                             }
-                        }
-
-                        if (useCustomModel) {
-                            OutlinedTextField(
-                                value = model,
-                                onValueChange = {
-                                    model = it
-                                    savedMessage = null
-                                },
-                                label = { Text("اسم النموذج المخصص") },
-                                placeholder = { Text("مثال: gemini-2.5-flash") },
-                                singleLine = true,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("input_custom_model")
-                            )
                         }
                     }
                 }
@@ -605,7 +578,7 @@ fun AISettingsModule(
                 Button(
                     onClick = {
                         configManager.provider = provider
-                        configManager.model = model.trim().ifBlank { "gemini-3.8-flash-lite" }
+                        configManager.model = model.trim().ifBlank { AIConfigManager.DEFAULT_MODEL }
                         configManager.autoRotate = autoRotate
                         configManager.setApiKeys(apiKeys)
                         savedMessage = "تم حفظ إعدادات الذكاء الاصطناعي بنجاح."
@@ -638,7 +611,7 @@ private suspend fun testApiKey(apiKey: String, modelName: String): Boolean = wit
             .readTimeout(15, TimeUnit.SECONDS)
             .retryOnConnectionFailure(false)
             .build()
-        val model = modelName.trim().ifBlank { "gemini-3.8-flash-lite" }
+        val model = modelName.trim().ifBlank { AIConfigManager.DEFAULT_MODEL }
         val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
         val jsonBody = JSONObject().apply {
             put("contents", JSONArray().apply {

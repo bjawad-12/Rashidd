@@ -79,6 +79,14 @@ class LocalRasheedAiService internal constructor(
 
     constructor(context: Context) : this(context = context, engineLoader = null)
 
+    override val supportsTextEmbeddings: Boolean = true
+
+    override val activeModelName: String
+        get() = MODEL_FILE_NAME
+
+    override val semanticFallbackMessage: String
+        get() = SEMANTIC_LOCAL_FALLBACK_MESSAGE
+
     private val appContext: Context = context.applicationContext ?: context
     private val parserDelegate by lazy { FirebaseRasheedAiService() }
 
@@ -1009,6 +1017,9 @@ class LocalRasheedAiService internal constructor(
 
         const val MISSING_MODEL_MESSAGE =
             "ملف النموذج المحلي غير موجود في مجلد الأصول (assets/models/model.gguf). يُرجى وضع ملف نموذج GGUF في المسار المطلوب ثم إعادة المحاولة."
+
+        const val SEMANTIC_LOCAL_FALLBACK_MESSAGE =
+            "تعذّر استخدام البحث الدلالي عبر النموذج المحلي لعدم إنتاج متجه تضمين صالح، تم التحويل للبحث بالكلمات المفتاحية."
 
         private const val LOCAL_VERIFICATION_NOTICE =
             "تم توليد المقترح محلياً عبر نموذج Qwen دون اتصال؛ المسؤولية العلمية والتحقق من المصادر بيد الباحث."

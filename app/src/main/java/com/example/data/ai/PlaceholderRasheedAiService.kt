@@ -43,6 +43,10 @@ import com.example.domain.model.UniversityGuideRule
 
 class PlaceholderRasheedAiService : RasheedAiService {
 
+    override val supportsTextEmbeddings: Boolean = false
+
+    override val activeModelName: String = "placeholder"
+
     override suspend fun reviewProblematic(project: ResearchProject): Result<ProblematicReviewResult> {
         val titleText = project.title.ifBlank { "المشروع البحثي" }
         return Result.success(

@@ -16,7 +16,6 @@ import com.example.data.ai.ProblematicReviewResult
 import com.example.data.ai.RagAnalysisResult
 import com.example.data.ai.RasheedAiException
 import com.example.data.ai.RasheedAiService
-import com.example.data.ai.RestRasheedAiService
 import com.example.data.guides.GuideDocumentProcessor
 import com.example.data.guides.LocalGuideStorage
 import com.example.data.guides.StoredGuideFile
@@ -2319,7 +2318,7 @@ class WorkspaceViewModel(
                                 aiSuggestion = result.suggestedRefinements,
                                 rationale = result.alignmentAssessment,
                                 decision = AiDecision.PENDING.name,
-                                modelName = "gemini-3.8-flash",
+                                modelName = aiService.activeModelName,
                                 logged = true,
                                 timestamp = Timestamp.now()
                             )
@@ -2396,7 +2395,7 @@ class WorkspaceViewModel(
                                 aiSuggestion = result.suggestedText,
                                 rationale = result.rationale,
                                 decision = AiDecision.PENDING.name,
-                                modelName = "gemini-3.8-flash",
+                                modelName = aiService.activeModelName,
                                 logged = true,
                                 timestamp = Timestamp.now()
                             )
@@ -2484,7 +2483,7 @@ class WorkspaceViewModel(
                             aiSuggestion = result.draftText,
                             rationale = "مسودة استكشافية من الذكاء الاصطناعي بإحالات مضمنة",
                             decision = AiDecision.PENDING.name,
-                            modelName = "gemini-3.8-flash",
+                            modelName = aiService.activeModelName,
                             logged = true,
                             timestamp = Timestamp.now()
                         )
@@ -2720,7 +2719,7 @@ class WorkspaceViewModel(
     }
 
     private fun buildEmbeddingGeneratorOrNull(): (suspend (String) -> List<Double>?)? {
-        return if (aiService is RestRasheedAiService) {
+        return if (aiService.supportsTextEmbeddings) {
             { text -> aiService.generateTextEmbedding(text).getOrNull() }
         } else {
             null
@@ -2736,8 +2735,10 @@ class WorkspaceViewModel(
         val embeddingResult = aiService.generateTextEmbedding(cleanQuery)
         if (embeddingResult.isSuccess) {
             val queryVec = embeddingResult.getOrThrow()
-            val hasCachedEmbeddings = basePassages.any { it.embeddingVector.isNotEmpty() }
-            if (basePassages.isEmpty() || hasCachedEmbeddings) {
+            val hasCompatibleEmbeddings = basePassages.any {
+                it.embeddingVector.isNotEmpty() && it.embeddingVector.size == queryVec.size
+            }
+            if (queryVec.isNotEmpty() && (basePassages.isEmpty() || hasCompatibleEmbeddings)) {
                 return ResearchPassageEngine.searchSemanticWithVector(
                     queryVector = queryVec,
                     passages = basePassages,
@@ -2745,33 +2746,15 @@ class WorkspaceViewModel(
                     limit = limit
                 )
             }
-            if (aiService is RestRasheedAiService) {
-                _message.value = RestRasheedAiService.SEMANTIC_REST_FALLBACK_MESSAGE
-                return ResearchPassageEngine.searchByKeywords(
-                    query = cleanQuery,
-                    passages = basePassages,
-                    filter = filter,
-                    limit = limit
-                )
-            }
-            return emptyList()
         }
 
-        if (aiService is RestRasheedAiService) {
-            _message.value = RestRasheedAiService.SEMANTIC_REST_FALLBACK_MESSAGE
-            return ResearchPassageEngine.searchByKeywords(
-                query = cleanQuery,
-                passages = basePassages,
-                filter = filter,
-                limit = limit
-            )
-        }
-
-        val err = embeddingResult.exceptionOrNull()
-        _error.value = (err as? RasheedAiException)?.userMessage
-            ?: err?.localizedMessage
-            ?: "البحث الدلالي يتطلب إعدادات Firebase الحقيقية."
-        return emptyList()
+        _message.value = aiService.semanticFallbackMessage
+        return ResearchPassageEngine.searchByKeywords(
+            query = cleanQuery,
+            passages = basePassages,
+            filter = filter,
+            limit = limit
+        )
     }
 
     fun acceptPassageForEvidence(passageId: String) {
@@ -3984,7 +3967,7 @@ class WorkspaceViewModel(
                         acceptedText = cleanEdited ?: suggestion.proposedText,
                         rationale = suggestion.explanation,
                         decision = if (isEdited) AiDecision.EDITED_ACCEPTED.name else AiDecision.ACCEPTED.name,
-                        modelName = "gemini-3.8-flash",
+                        modelName = aiService.activeModelName,
                         logged = true,
                         timestamp = Timestamp.now()
                     )
@@ -4030,7 +4013,7 @@ class WorkspaceViewModel(
                     aiSuggestion = suggestion.proposedText,
                     rationale = suggestion.explanation,
                     decision = AiDecision.REJECTED.name,
-                    modelName = "gemini-3.8-flash",
+                    modelName = aiService.activeModelName,
                     logged = true,
                     timestamp = Timestamp.now()
                 )
@@ -4376,7 +4359,7 @@ class WorkspaceViewModel(
                         acceptedText = cleanEdited ?: suggestion.proposedText,
                         rationale = suggestion.explanation,
                         decision = if (isEdited) AiDecision.EDITED_ACCEPTED.name else AiDecision.ACCEPTED.name,
-                        modelName = "gemini-3.8-flash",
+                        modelName = aiService.activeModelName,
                         logged = true,
                         timestamp = Timestamp.now()
                     )
@@ -5081,7 +5064,7 @@ class WorkspaceViewModel(
         acceptedText: String? = null,
         rationale: String? = null,
         decision: AiDecision = AiDecision.PENDING,
-        modelName: String = "gemini-3.8-flash"
+        modelName: String = aiService.activeModelName
     ): String {
         val remoteRes = runCatching {
             repository.logDetailedAiIntervention(

@@ -9,10 +9,12 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
+import com.example.core.firebase.isFirebaseConfigured
 import com.example.data.ai.AIConfigManager
 import com.example.data.ai.AIEngineFactory
 import com.example.data.ai.AiErrorCategory
 import com.example.data.ai.FirebaseRasheedAiService
+import com.example.data.ai.LocalRasheedAiService
 import com.example.data.ai.RasheedAiException
 import com.example.data.ai.RestRasheedAiService
 import com.example.domain.model.DegreeLevel
@@ -24,6 +26,8 @@ import com.example.ui.screens.AISettingsModule
 import com.example.ui.screens.WorkspaceOverviewModule
 import com.example.ui.state.AiActionState
 import com.example.ui.theme.RasheedTheme
+import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
 import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -131,13 +135,14 @@ class RestAiEngineAcceptanceTest {
     }
 
     @Test
-    fun `test 3 - AIEngineFactory switches between Firebase and RestRasheedAiService`() {
+    fun `test 3 - AIEngineFactory switches between Firebase, Local safety net, and RestRasheedAiService`() {
         val configManager = AIConfigManager(context)
 
-        // Default is FIREBASE
+        // Default is FIREBASE; when Firebase is unconfigured, safety net falls back to LocalRasheedAiService
         configManager.provider = AIConfigManager.PROVIDER_FIREBASE
+        assertFalse(isFirebaseConfigured(context))
         assertTrue(
-            AIEngineFactory.createService(context, configManager) is FirebaseRasheedAiService
+            AIEngineFactory.createService(context, configManager) is LocalRasheedAiService
         )
 
         // REST without keys falls back safely to FirebaseRasheedAiService
@@ -152,6 +157,26 @@ class RestAiEngineAcceptanceTest {
         assertTrue(
             AIEngineFactory.createService(context, configManager) is RestRasheedAiService
         )
+
+        // When Firebase is configured and provider is FIREBASE, returns FirebaseRasheedAiService
+        try {
+            FirebaseApp.clearInstancesForTest()
+            val configuredOptions = FirebaseOptions.Builder()
+                .setProjectId("rasheed-configured-test")
+                .setApplicationId("1:1234567890:android:abcdef123456")
+                .setApiKey("AIzaSyConfiguredFirebaseTestKey")
+                .build()
+            FirebaseApp.initializeApp(context, configuredOptions)
+            assertTrue(isFirebaseConfigured(context))
+
+            configManager.provider = AIConfigManager.PROVIDER_FIREBASE
+            assertTrue(
+                AIEngineFactory.createService(context, configManager) is FirebaseRasheedAiService
+            )
+        } finally {
+            FirebaseApp.clearInstancesForTest()
+            FirebaseApp.initializeApp(context)
+        }
     }
 
     @Test

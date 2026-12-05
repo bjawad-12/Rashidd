@@ -1,12 +1,14 @@
 package com.example.data.ai
 
 import android.content.Context
+import com.example.core.firebase.isFirebaseConfigured
 
 object AIEngineFactory {
     fun createService(context: Context, configManager: AIConfigManager? = null): RasheedAiService {
-        val manager = configManager ?: AIConfigManager(context)
+        val appContext = context.applicationContext ?: context
+        val manager = configManager ?: AIConfigManager(appContext)
         return when (manager.providerEnum) {
-            AiProvider.LOCAL -> LocalRasheedAiService(context.applicationContext ?: context)
+            AiProvider.LOCAL -> LocalRasheedAiService(appContext)
             AiProvider.REST -> {
                 val keys = manager.getApiKeys()
                 if (keys.isNotEmpty()) {
@@ -16,7 +18,13 @@ object AIEngineFactory {
                     FirebaseRasheedAiService()
                 }
             }
-            AiProvider.FIREBASE -> FirebaseRasheedAiService()
+            AiProvider.FIREBASE -> {
+                if (isFirebaseConfigured(appContext)) {
+                    FirebaseRasheedAiService()
+                } else {
+                    LocalRasheedAiService(appContext)
+                }
+            }
         }
     }
 }

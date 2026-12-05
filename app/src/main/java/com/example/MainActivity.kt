@@ -5,11 +5,16 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.createSavedStateHandle
@@ -25,9 +30,8 @@ import com.example.core.firebase.LocalAuthSession
 import com.example.core.firebase.authStateFlow
 import com.example.core.firebase.configureAppCheck
 import com.example.core.firebase.isFirebaseConfigured
+import com.example.data.ai.AIConfigManager
 import com.example.data.ai.AIEngineFactory
-import com.example.data.ai.FirebaseRasheedAiService
-import com.example.data.ai.PlaceholderRasheedAiService
 import com.example.data.guides.GuideDocumentProcessor
 import com.example.data.guides.LocalGuideStorage
 import com.example.data.repository.InMemoryResearchRepository
@@ -221,17 +225,28 @@ private fun AuthenticatedRasheedApp(currentUserId: String, useFirebase: Boolean)
                     ?: WorkspaceModule.OVERVIEW
             }
 
+            val workspaceContext = LocalContext.current
+            var activeProvider by remember(workspaceContext) {
+                mutableStateOf(AIConfigManager(workspaceContext).providerEnum)
+            }
+            DisposableEffect(backStackEntry, workspaceContext) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        activeProvider = AIConfigManager(workspaceContext).providerEnum
+                    }
+                }
+                backStackEntry.lifecycle.addObserver(observer)
+                onDispose {
+                    backStackEntry.lifecycle.removeObserver(observer)
+                }
+            }
+
             val workspaceViewModel: WorkspaceViewModel = viewModel(
-                key = "ws_${useFirebase}_${currentUserId}_$projectId",
+                key = "ws_${useFirebase}_${currentUserId}_${projectId}_${activeProvider.code}",
                 factory = viewModelFactory {
                     initializer {
                         val app = checkNotNull(this[APPLICATION_KEY])
-                        val factoryService = AIEngineFactory.createService(app)
-                        val aiService = if (!useFirebase && factoryService is FirebaseRasheedAiService) {
-                            PlaceholderRasheedAiService()
-                        } else {
-                            factoryService
-                        }
+                        val aiService = AIEngineFactory.createService(app)
                         val guideStorage = LocalGuideStorage(app)
                         val guideProcessor = GuideDocumentProcessor(
                             appContext = app,
