@@ -93,7 +93,7 @@ class AIConfigManager internal constructor(
         const val PROVIDER_REST = "REST"
         const val PROVIDER_LOCAL = "LOCAL"
         const val LOCAL_MODEL_ASSET_PATH = "models/model.gguf"
-        const val DEFAULT_MODEL = "gemini-3.8-flash-lite"
+        const val DEFAULT_MODEL = "gemini-3.8-flash"
 
         private const val KEY_PROVIDER = "ai_provider"
         private const val KEY_MODEL = "ai_model"
